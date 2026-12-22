@@ -23,6 +23,14 @@ namespace Canonique::Tazelish
                                    static_cast<unsigned int>(size) };
         }
 
+        /// The DER of a SubjectPublicKeyInfo of ML-DSA-87 (RFC 9881,
+        /// 2.16.840.1.101.3.4.3.19) up to the 2592 bytes of the raw key.
+        constexpr std::string_view kMlDsa87KeyInfoPrefix{
+            "\x30\x82\x0a\x32\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04"
+            "\x03\x13\x03\x82\x0a\x21\x00",
+            22
+        };
+
         struct PublicKey
         {
             gnutls_pubkey_t key = nullptr;
@@ -76,12 +84,15 @@ namespace Canonique::Tazelish
                       std::string_view signature,
                       const std::array<unsigned char, 2592> &publicKey)
         {
+            // gnutls_pubkey_import_mldsa_raw is newer than the GnuTLS of
+            // Ubuntu 26.04 (3.8.12), so the raw key goes in as what every
+            // version with ML-DSA reads.
+            std::string info(kMlDsa87KeyInfoPrefix);
+            info.append(publicKey.begin(), publicKey.end());
             PublicKey key;
-            const gnutls_datum_t raw
-                = Datum(publicKey.data(), publicKey.size());
-            int result = gnutls_pubkey_import_mldsa_raw(key.key,
-                                                        GNUTLS_PK_MLDSA87,
-                                                        &raw);
+            const gnutls_datum_t der = Datum(info.data(), info.size());
+            int result
+                = gnutls_pubkey_import(key.key, &der, GNUTLS_X509_FMT_DER);
             if (result < 0)
             {
                 return Fail(
