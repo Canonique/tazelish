@@ -3,9 +3,9 @@
 
 # Canonique Patent Grant
 
-Project-owned software in this repository is covered by the Canonique Patent Grant, Version 1.0, identified as
-`AdditionRef-Canonique-Patent-Grant-1.0`. Its canonical text is
-[LICENSES/AdditionRef-Canonique-Patent-Grant-1.0.txt](LICENSES/AdditionRef-Canonique-Patent-Grant-1.0.txt), as
+Project-owned software in this repository is covered by the Canonique Patent Grant, Version 1.1, identified as
+`AdditionRef-Canonique-Patent-Grant-1.1`. Its canonical text is
+[LICENSES/AdditionRef-Canonique-Patent-Grant-1.1.txt](LICENSES/AdditionRef-Canonique-Patent-Grant-1.1.txt), as
 published in [Canonique/patent-grants](https://github.com/Canonique/patent-grants).
 
 This notice is what makes the grant apply (Section 9 of the grant). The SPDX expressions of the files name their
