@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Ubuntu builds GnuTLS without leancrypto, so it has no ML-DSA, and Tazelish verifies nothing with it. Arch has it.
+    # Release builds bring a GnuTLS of their own; until those exist this is the system the tests run on.
+    container: archlinux:base-devel-20261220.0.641360@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, flags: "" }
+          - { name: "linux-x64, ASan and UBSan", flags: "--config=asan" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the compiler and the libraries of the system
+        run: |
+          pacman -Syu --noconfirm --needed bazelisk clang git gnutls jdk-openjdk libarchive python unzip xz zip
+          clang --version
+          pkg-config --modversion gnutls libarchive liblzma
+
+      - name: Build and test
+        env:
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          # A user of its own: the tests check what a user without rights may do, and some checks do not hold for root.
+          useradd --create-home tester
+          chown -R tester .
+          # shellcheck disable=SC2086 # no flag, or one
+          runuser -u tester -- env HOME=/home/tester bazelisk test $FLAGS //Applications/... //Sources/... //Tests/...
+
+  format:
+    name: Format
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version decides how code looks, so it is one version and not the runner's.
+      - name: Check the format
+        run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 pipx run clang-format==23.1.8 --dry-run --Werror
