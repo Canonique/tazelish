@@ -57,4 +57,4 @@ jobs:
 
       # The version decides how code looks, so it is one version and not the runner's.
       - name: Check the format
-        run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 pipx run clang-format==23.1.7 --dry-run --Werror
+        run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 pipx run clang-format==23.1.8 --dry-run --Werror
