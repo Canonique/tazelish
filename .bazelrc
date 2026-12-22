@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+common --enable_platform_specific_config
+
+build --incompatible_strict_action_env
+# Headers of dependencies are system headers: warnings as errors apply to our code, not to theirs.
+build --features=external_include_paths
+build --host_features=external_include_paths
+build --verbose_failures
+
+build:linux --repo_env=CC=clang
+build:linux --cxxopt=-std=c++17
+build:linux --host_cxxopt=-std=c++17
+build:macos --cxxopt=-std=c++17
+build:macos --host_cxxopt=-std=c++17
+build:macos --macos_minimum_os=15.0
+build:windows --cxxopt=/std:c++17
+build:windows --host_cxxopt=/std:c++17
+build:windows --cxxopt=/utf-8
+
+# ASan and UBSan over the whole test suite (Architecture.md §14): bazel test //Tests/... --config=asan
+build:asan --copt=-fsanitize=address,undefined --linkopt=-fsanitize=address,undefined
+build:asan --copt=-fno-sanitize-recover=all --copt=-fno-omit-frame-pointer --copt=-g
+
+test --test_output=errors

@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE"])
+
+cc_library(
+    name = "yyjson",
+    srcs = ["src/yyjson.c"],
+    hdrs = ["src/yyjson.h"],
+    includes = ["src"],
+    # Tazelish only reads JSON; the writer and the non-standard extensions stay out.
+    defines = ["YYJSON_DISABLE_NON_STANDARD=1"],
+    visibility = ["//visibility:public"],
+)

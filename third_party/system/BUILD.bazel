@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# GnuTLS, libarchive and liblzma come from the build host in this release candidate: the headers from the default
+# include path and the libraries from the default library path. Release builds against the glibc 2.28 sysroot and
+# the static musl builds (Architecture.md §2.1) replace these with pinned source builds; see docs/development.md.
+package(default_visibility = ["//visibility:public"])
+
+# The license notices `tazelish license` prints for the libraries below, unchanged from their projects.
+exports_files(glob(["licenses/*"]))
+
+cc_library(
+    name = "gnutls",
+    linkopts = ["-lgnutls"],
+)
+
+cc_library(
+    name = "libarchive",
+    linkopts = ["-larchive"],
+)
+
+cc_library(
+    name = "liblzma",
+    linkopts = ["-llzma"],
+)

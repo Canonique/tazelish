@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("//Build:defs.bzl", "tazelish_library")
+
+tazelish_library(
+    srcs = [
+        "Cache.cpp",
+    ],
+    deps = [
+        "//Sources/Crypto",
+        "//Sources/Error",
+        "//Sources/Http",
+        "//Sources/Output",
+        "//Sources/Paths",
+        "//Sources/Text",
+        "@fmt",
+    ],
+)

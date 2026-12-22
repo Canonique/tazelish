@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# The clang-tidy profile of the Canonique CoreCXX Coding Standards
+# (Canonique_CoreCXX_Coding_Standards/Common/TOOLING.md, revision 97dc314),
+# with the path filters set to the directories of Tazelish.
+---
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  concurrency-*,
+  performance-*,
+  portability-*,
+  modernize-loop-convert,
+  modernize-make-unique,
+  modernize-redundant-void-arg,
+  modernize-type-traits,
+  modernize-use-equals-delete,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  misc-throw-by-value-catch-by-reference,
+  readability-duplicate-include,
+  readability-else-after-return,
+  readability-implicit-bool-conversion,
+  readability-inconsistent-declaration-parameter-name,
+  readability-make-member-function-const,
+  readability-misleading-indentation,
+  readability-redundant-access-specifiers,
+  readability-redundant-casting,
+  readability-redundant-control-flow,
+  readability-redundant-declaration,
+  readability-redundant-function-ptr-dereference,
+  readability-redundant-inline-specifier,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr,
+  readability-redundant-string-init,
+  readability-redundant-typename,
+  readability-simplify-boolean-expr,
+  readability-static-accessed-through-instance,
+  readability-uniqueptr-delete-release,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -portability-avoid-pragma-once,
+  -modernize-use-auto,
+  -modernize-use-emplace,
+  -modernize-use-trailing-return-type,
+  -readability-braces-around-statements,
+  -readability-function-size,
+  -readability-magic-numbers,
+  -readability-qualified-auto,
+  -readability-redundant-member-init
+
+WarningsAsErrors: '*'
+HeaderFileExtensions:
+  - h
+  - hpp
+ImplementationFileExtensions:
+  - c
+  - cpp
+# First-party headers only; adjust to the project's source directories.
+HeaderFilterRegex: '(^|.*/)(Applications|Build|Headers|Sources|Tests)/.*'
+ExcludeHeaderFilterRegex: '(^|.*/)(third_party|external)/.*'
+SystemHeaders: false
+FormatStyle: file
+
+CheckOptions:
+  readability-implicit-bool-conversion.AllowPointerConditions: false
+  readability-implicit-bool-conversion.AllowIntegerConditions: false
+  modernize-use-using.IgnoreExternC: true
+  modernize-use-using.IgnoreMacros: true
+  modernize-loop-convert.MinConfidence: reasonable
+...

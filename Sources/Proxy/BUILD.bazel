@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("//Build:defs.bzl", "tazelish_library")
+
+tazelish_library(
+    srcs = [
+        "Proxy.cpp",
+    ],
+    deps = [
+        "//Sources/Config",
+        "//Sources/Error",
+        "//Sources/Output",
+        "//Sources/Paths",
+        "//Sources/Platform",
+        "//Sources/Selection",
+        "//Sources/Store",
+        "@fmt",
+    ],
+)

@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("//Build:defs.bzl", "tazelish_library")
+
+# The binary picks one of the two with --//:self (Architecture.md §9), so a build without self-management does not
+# even compile it.
+tazelish_library(
+    name = "self_commands",
+    srcs = ["SelfCommands.cpp"],
+    deps = [
+        "//Sources/Cli",
+        "//Sources/Error",
+    ],
+)
+
+tazelish_library(
+    name = "no_self_commands",
+    srcs = ["NoSelfCommands.cpp"],
+    deps = ["//Sources/Cli"],
+)

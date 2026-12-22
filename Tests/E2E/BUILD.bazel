@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//Build:defs.bzl", "TAZELISH_COPTS", "tazelish_test")
+
+# The program under test with a configuration that points at the test's own server; once with and once without the
+# `self` commands.
+[cc_binary(
+    name = name,
+    testonly = True,
+    srcs = ["TestingMain.cpp"],
+    copts = TAZELISH_COPTS,
+    deps = [
+        library,
+        "//Sources/Cli",
+        "//Sources/Config",
+        "//Tests/Support",
+    ],
+) for name, library in [
+    ("tazelish_testing", "//Sources/Self:self_commands"),
+    ("tazelish_testing_no_self", "//Sources/Self:no_self_commands"),
+]]
+
+tazelish_test(
+    name = "EndToEndTests",
+    size = "medium",
+    srcs = ["EndToEndTests.cpp"],
+    data = [
+        ":tazelish_testing",
+        ":tazelish_testing_no_self",
+    ],
+    env = {
+        "TAZELISH_TESTING": "$(rootpath :tazelish_testing)",
+        "TAZELISH_TESTING_NO_SELF": "$(rootpath :tazelish_testing_no_self)",
+    },
+    deps = [
+        "//Sources/Crypto",
+        "//Sources/Json",
+        "//Sources/Text",
+        "//Tests/Support",
+    ],
+)

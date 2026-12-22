@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//Build:defs.bzl", "TAZELISH_TEST_COPTS")
+
+# The names and public halves of the test keys, and the private halves the tests sign with.
+genrule(
+    name = "test_keys",
+    testonly = True,
+    srcs = ["//Tests/Fixtures:keys"],
+    outs = ["TestKeys.cpp"],
+    cmd = "arguments=; for key in $(SRCS); do arguments=\"$$arguments $$(basename $$key)=$$key\"; done; " +
+          "$(execpath //Build:embed) $@ kTestKeys $$arguments",
+    tools = ["//Build:embed"],
+)
+
+cc_library(
+    name = "Support",
+    testonly = True,
+    srcs = [
+        "Archives.cpp",
+        "Files.cpp",
+        "Keys.cpp",
+        "Process.cpp",
+        "Server.cpp",
+        "Storage.cpp",
+        ":test_keys",
+    ],
+    hdrs = [
+        "Archives.hpp",
+        "Check.hpp",
+        "Expect.hpp",
+        "Files.hpp",
+        "Keys.hpp",
+        "Process.hpp",
+        "Server.hpp",
+        "Storage.hpp",
+    ],
+    copts = TAZELISH_TEST_COPTS,
+    visibility = ["//Tests:__subpackages__"],
+    deps = [
+        "//Sources/Archive",
+        "//Sources/Crypto",
+        "//Sources/Embed",
+        "//Sources/Metadata",
+        "//Sources/Platform",
+        "//Sources/Version",
+        "//third_party/system:gnutls",
+        "//third_party/system:libarchive",
+        "@catch3//:catch3",
+        "@fmt",
+    ],
+)

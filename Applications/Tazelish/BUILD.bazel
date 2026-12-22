@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//Build:defs.bzl", "TAZELISH_COPTS")
+
+# One multicall executable: `tazelish`, and `tazel` through a link to it (Architecture.md §6.1).
+cc_binary(
+    name = "tazelish",
+    srcs = ["Main.cpp"],
+    copts = TAZELISH_COPTS,
+    deps = [
+        "//Sources/Cli",
+        "//Sources/Config",
+    ] + select({
+        "//:no_self": ["//Sources/Self:no_self_commands"],
+        "//conditions:default": ["//Sources/Self:self_commands"],
+    }),
+)

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# Keys generated for the test suite only. They sign nothing that is published and no production executable embeds them.
+filegroup(
+    name = "keys",
+    testonly = True,
+    srcs = glob(["keys/*"]),
+    visibility = ["//Tests:__subpackages__"],
+)

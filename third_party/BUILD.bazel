@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+exports_files(glob(["*.BUILD.bazel"]))

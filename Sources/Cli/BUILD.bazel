@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("//Build:defs.bzl", "tazelish_library")
+
+tazelish_library(
+    srcs = [
+        "CommandLine.cpp",
+        "Commands.cpp",
+        "Documents.cpp",
+        "Help.cpp",
+        ":document_pages",
+        ":license_texts",
+    ],
+    deps = [
+        "//Sources/Config",
+        "//Sources/Embed",
+        "//Sources/Error",
+        "//Sources/Host",
+        "//Sources/Json",
+        "//Sources/Output",
+        "//Sources/Paths",
+        "//Sources/Platform",
+        "//Sources/Proxy",
+        "//Sources/Remote",
+        "//Sources/Selection",
+        "//Sources/Store",
+        "//Sources/Text",
+        "//Sources/Version",
+        "@fmt",
+    ],
+)
+
+genrule(
+    name = "document_pages",
+    srcs = ["//docs:pages"],
+    outs = ["DocumentPages.cpp"],
+    cmd = "$(execpath //Build:embed) $@ kDocumentPages $(SRCS)",
+    tools = ["//Build:embed"],
+)
+
+genrule(
+    name = "license_texts",
+    srcs = [
+        "//:LICENSE.txt",
+        "//third_party/system:licenses/gnutls-LGPL-2.1.txt",
+        "//third_party/system:licenses/libarchive-COPYING",
+        "//third_party/system:licenses/xz-COPYING.0BSD",
+        "@fmt//:LICENSE",
+        "@indicators//:LICENSE",
+        "@neargye_semver//:LICENSE",
+        "@tabulate//:LICENSE",
+        "@tl-expected//:COPYING",
+        "@yyjson//:LICENSE",
+    ],
+    outs = ["LicenseTexts.cpp"],
+    cmd = "$(execpath //Build:embed) $@ kLicenseTexts " +
+          "'Tazelish (MIT)=$(location //:LICENSE.txt)' " +
+          "'fmt (MIT)=$(location @fmt//:LICENSE)' " +
+          "'GnuTLS (LGPL-2.1-or-later)=$(location //third_party/system:licenses/gnutls-LGPL-2.1.txt)' " +
+          "'indicators (MIT)=$(location @indicators//:LICENSE)' " +
+          "'libarchive=$(location //third_party/system:licenses/libarchive-COPYING)' " +
+          "'liblzma, XZ Utils (0BSD)=$(location //third_party/system:licenses/xz-COPYING.0BSD)' " +
+          "'Neargye semver (MIT)=$(location @neargye_semver//:LICENSE)' " +
+          "'tabulate (MIT)=$(location @tabulate//:LICENSE)' " +
+          "'tl::expected (CC0-1.0)=$(location @tl-expected//:COPYING)' " +
+          "'yyjson (MIT)=$(location @yyjson//:LICENSE)'",
+    tools = ["//Build:embed"],
+)

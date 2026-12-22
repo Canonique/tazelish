@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
+exports_files(["LICENSE.txt"])
+
+# --//:self=false builds the Tazelish of the Linux package repositories, without the `self` commands
+# (Architecture.md §9).
+bool_flag(
+    name = "self",
+    build_setting_default = True,
+)
+
+config_setting(
+    name = "no_self",
+    flag_values = {":self": "False"},
+)

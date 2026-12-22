@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "nanobench",
+    hdrs = ["src/include/nanobench.h"],
+    includes = ["src/include"],
+    visibility = ["//visibility:public"],
+)

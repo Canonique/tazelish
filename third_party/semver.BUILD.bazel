@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE"])
+
+cc_library(
+    name = "semver",
+    hdrs = ["include/semver.hpp"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)

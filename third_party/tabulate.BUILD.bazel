@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE", "LICENSE.optional-lite", "LICENSE.termcolor", "LICENSE.variant-lite"])
+
+cc_library(
+    name = "tabulate",
+    hdrs = ["single_include/tabulate/tabulate.hpp"],
+    includes = ["single_include"],
+    visibility = ["//visibility:public"],
+)

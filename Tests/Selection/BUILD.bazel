@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("//Build:defs.bzl", "tazelish_test")
+
+tazelish_test(
+    name = "SelectionTests",
+    srcs = ["SelectionTests.cpp"],
+    deps = [
+        "//Sources/Selection",
+        "//Tests/Support",
+    ],
+)
