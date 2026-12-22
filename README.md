@@ -1,0 +1,39 @@
+<!-- SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co> -->
+<!-- SPDX-License-Identifier: MIT -->
+
+# Tazelish
+
+The version manager of [Tazel](https://github.com/Canonique/tazel), and the `tazel` command that starts the version a
+project asks for.
+
+**In development: there is no release yet.** A build from these sources embeds no signing key, so it verifies no
+metadata and installs nothing.
+
+- `tazelish install`, `remove`, `update` and `list` keep versions of Tazel side by side, for one user or for the machine.
+- `tazelish use` chooses a version for a project, `tazelish default` for everything else: a number such as `0.7.0`, or a
+  selector ([Selectors](docs/selectors.md)).
+- `tazel` finds the version that holds in the current directory, installs it when that is allowed
+  ([Automatic installation](docs/auto-install.md)), and becomes it. `tazel +0.7.0 build` takes another one once.
+
+What it downloads counts only with a valid Ed25519 **and** a valid ML-DSA-87 signature; packages are checked by size and
+SHA-256 ([Security](docs/security.md)).
+
+## Building
+
+Bazel and clang, with GnuTLS (with ML-DSA), libarchive and liblzma of the system:
+
+```text
+bazel build //Applications/Tazelish:tazelish
+bazel test //Tests/...
+```
+
+So far it is built and tested on Linux x64 only. [CONTRIBUTING.md](CONTRIBUTING.md) says how the code is written.
+
+## Security
+
+Report a vulnerability through [GitHub's private reporting](https://github.com/Canonique/tazelish/security/advisories/new),
+not in an issue. The private keys in `Tests/Fixtures/keys` are test keys and protect nothing.
+
+## License
+
+Tazelish is licensed under the [MIT License](LICENSE.txt), with the [Canonique Patent Grant](PATENTS.md).
