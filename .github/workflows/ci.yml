@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, flags: "" }
+          - { name: "linux-x64, ASan and UBSan", flags: "--config=asan" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the compiler and the libraries of the system
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang libarchive-dev libgnutls28-dev liblzma-dev
+          clang --version
+          pkg-config --modversion gnutls libarchive liblzma
+
+      - name: Build and test
+        env:
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          # shellcheck disable=SC2086 # no flag, or one
+          bazelisk test $FLAGS //Applications/... //Sources/... //Tests/...
+
+  format:
+    name: Format
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The version decides how code looks, so it is one version and not the runner's.
+      - name: Check the format
+        run: git ls-files -z '*.cpp' '*.hpp' | xargs -0 pipx run clang-format==23.1.7 --dry-run --Werror
