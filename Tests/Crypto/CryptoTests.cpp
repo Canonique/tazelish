@@ -5,9 +5,15 @@
 #include <string>
 
 #include "Canonique/Crypto/Crypto.hpp"
+#include "Canonique/Embed/Embedded.hpp"
 #include "Tests/Support/Expect.hpp"
 #include "Tests/Support/Files.hpp"
 #include "Tests/Support/Keys.hpp"
+
+namespace Canonique::Tazelish
+{
+    extern const EmbeddedFile kSignatureFixture[];
+} // namespace Canonique::Tazelish
 
 namespace Tazelish = Canonique::Tazelish;
 using Canonique::Tazelish::Testing::AnchorOf;
@@ -115,6 +121,92 @@ TEST_CASE("the signature covers every byte of the message", "[crypto]")
     }
 }
 
+TEST_CASE("one flipped bit is enough to reject, for both algorithms",
+          "[crypto]")
+{
+    const auto anchor = AnchorOf(kPrimary);
+    const std::string ed25519 = SignEd25519(kPrimary, kMessage);
+    const std::string mldsa87 = SignMlDsa87(kPrimary, kMessage);
+    REQUIRE_OK(
+        Tazelish::VerifyDualSignature(kMessage, ed25519 + mldsa87, anchor));
+    const auto flipped = [](std::string bytes, std::size_t index) {
+        bytes[index]
+            = static_cast<char>(static_cast<unsigned char>(bytes[index]) ^ 1U);
+        return bytes;
+    };
+
+    // In the message: each algorithm is given the other's genuine signature of
+    // the altered message, so that it alone has to notice.
+    const std::string message = flipped(kMessage, 3);
+    REQUIRE_FAILS(
+        Tazelish::VerifyDualSignature(message,
+                                      ed25519 + SignMlDsa87(kPrimary, message),
+                                      anchor),
+        Diag::kEd25519Invalid);
+    REQUIRE_FAILS(
+        Tazelish::VerifyDualSignature(message,
+                                      SignEd25519(kPrimary, message) + mldsa87,
+                                      anchor),
+        Diag::kMlDsa87Invalid);
+
+    // In a signature: the first, a middle and the last byte.
+    for (const std::size_t index :
+         { std::size_t{ 0 }, ed25519.size() / 2, ed25519.size() - 1 })
+    {
+        INFO(index);
+        REQUIRE_FAILS(
+            Tazelish::VerifyDualSignature(kMessage,
+                                          flipped(ed25519, index) + mldsa87,
+                                          anchor),
+            Diag::kEd25519Invalid);
+    }
+    // The commitment hash, the response and the hint.
+    for (const std::size_t index :
+         { std::size_t{ 0 }, mldsa87.size() / 2, mldsa87.size() - 1 })
+    {
+        INFO(index);
+        REQUIRE_FAILS(
+            Tazelish::VerifyDualSignature(kMessage,
+                                          ed25519 + flipped(mldsa87, index),
+                                          anchor),
+            Diag::kMlDsa87Invalid);
+    }
+
+    // In a public key.
+    for (const std::size_t index : { 0U, 16U, 31U })
+    {
+        INFO(index);
+        auto altered = anchor;
+        altered.ed25519[index]
+            = static_cast<unsigned char>(altered.ed25519[index] ^ 0x01U);
+        REQUIRE_FAILS(
+            Tazelish::VerifyDualSignature(kMessage, ed25519 + mldsa87, altered),
+            Diag::kEd25519Invalid);
+    }
+    for (const std::size_t index : { 0U, 1296U, 2591U })
+    {
+        INFO(index);
+        auto altered = anchor;
+        altered.mldsa87[index]
+            = static_cast<unsigned char>(altered.mldsa87[index] ^ 0x01U);
+        REQUIRE_FAILS(
+            Tazelish::VerifyDualSignature(kMessage, ed25519 + mldsa87, altered),
+            Diag::kMlDsa87Invalid);
+    }
+}
+
+TEST_CASE("a signature made before LibreSSL still verifies", "[crypto]")
+{
+    // What an earlier Tazelish accepted, this one accepts.
+    const std::string message(Tazelish::kSignatureFixture[0].View());
+    const std::string signature(Tazelish::kSignatureFixture[1].View());
+    REQUIRE_OK(
+        Tazelish::VerifyDualSignature(message, signature, AnchorOf(kPrimary)));
+    // Ed25519 is deterministic: the test signer must arrive at the same bytes.
+    CHECK(SignEd25519(kPrimary, message)
+          == signature.substr(0, Tazelish::kEd25519SignatureSize));
+}
+
 TEST_CASE("a key rotation needs a statement signed by the current keys",
           "[crypto]")
 {
@@ -151,6 +243,12 @@ TEST_CASE("a key rotation needs a statement signed by the current keys",
     REQUIRE_FAILS(
         Tazelish::AuthenticateRotation(current, bare, DualSign(kPrimary, bare)),
         Diag::kRotationUnauthenticated);
+    // A public key one byte short.
+    const std::string shorter = statement.substr(0, statement.size() - 1);
+    REQUIRE_FAILS(Tazelish::AuthenticateRotation(current,
+                                                 shorter,
+                                                 DualSign(kPrimary, shorter)),
+                  Diag::kRotationUnauthenticated);
     const std::string longer = statement + "x";
     REQUIRE_FAILS(Tazelish::AuthenticateRotation(current,
                                                  longer,

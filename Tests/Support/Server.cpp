@@ -2,14 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <chrono>
-#include <ctime>
+#include <fcntl.h>
 #include <fmt/format.h>
-#include <gnutls/gnutls.h>
-#include <gnutls/x509.h>
 #include <netinet/in.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <tls.h>
 #include <unistd.h>
 
 #include "Tests/Support/Check.hpp"
@@ -43,147 +48,208 @@ namespace Canonique::Tazelish::Testing
 
     namespace
     {
-        gnutls_x509_privkey_t
+        EVP_PKEY *
         NewKey()
         {
-            gnutls_x509_privkey_t key = nullptr;
-            Check(gnutls_x509_privkey_init(&key) == 0, "key init");
-            Check(gnutls_x509_privkey_generate(
-                      key,
-                      GNUTLS_PK_ECDSA,
-                      GNUTLS_CURVE_TO_BITS(GNUTLS_ECC_CURVE_SECP256R1),
-                      0)
-                      == 0,
+            EC_KEY *curve = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+            EVP_PKEY *key = EVP_PKEY_new();
+            Check(curve != nullptr && key != nullptr, "key init");
+            EC_KEY_set_asn1_flag(curve, OPENSSL_EC_NAMED_CURVE);
+            Check(EC_KEY_generate_key(curve) == 1
+                      && EVP_PKEY_assign_EC_KEY(key, curve) == 1,
                   "key generation");
             return key;
         }
 
-        gnutls_x509_crt_t
+        X509 *
         NewCertificate(const std::string &commonName,
-                       gnutls_x509_privkey_t key,
-                       unsigned char serial,
+                       EVP_PKEY *key,
+                       long serial,
                        bool expired)
         {
-            gnutls_x509_crt_t certificate = nullptr;
-            Check(gnutls_x509_crt_init(&certificate) == 0, "certificate init");
-            Check(gnutls_x509_crt_set_version(certificate, 3) == 0, "version");
-            Check(gnutls_x509_crt_set_serial(certificate, &serial, 1) == 0,
-                  "serial");
-            const std::time_t now = std::time(nullptr);
-            Check(gnutls_x509_crt_set_activation_time(certificate, now - 7200)
-                      == 0,
-                  "activation time");
-            Check(gnutls_x509_crt_set_expiration_time(certificate,
-                                                      expired ? now - 3600
-                                                              : now + 86400)
-                      == 0,
-                  "expiration time");
-            Check(gnutls_x509_crt_set_dn_by_oid(
-                      certificate,
-                      GNUTLS_OID_X520_COMMON_NAME,
-                      0,
-                      commonName.data(),
-                      static_cast<unsigned>(commonName.size()))
-                      == 0,
-                  "name");
-            Check(gnutls_x509_crt_set_key(certificate, key) == 0, "public key");
+            X509 *certificate = X509_new();
+            Check(certificate != nullptr
+                      && X509_set_version(certificate, 2) == 1
+                      && ASN1_INTEGER_set(X509_get_serialNumber(certificate),
+                                          serial)
+                             == 1,
+                  "certificate init");
+            Check(X509_gmtime_adj(X509_getm_notBefore(certificate), -7200)
+                          != nullptr
+                      && X509_gmtime_adj(X509_getm_notAfter(certificate),
+                                         expired ? -3600 : 86400)
+                             != nullptr,
+                  "validity");
+            Check(
+                X509_NAME_add_entry_by_txt(
+                    X509_get_subject_name(certificate),
+                    "CN",
+                    MBSTRING_ASC,
+                    reinterpret_cast<const unsigned char *>(commonName.c_str()),
+                    -1,
+                    -1,
+                    0) == 1
+                    && X509_set_pubkey(certificate, key) == 1,
+                "name and key");
             return certificate;
         }
 
         void
-        SetKeyIdentifier(gnutls_x509_crt_t certificate,
-                         gnutls_x509_privkey_t key)
+        AddExtension(X509 *certificate,
+                     X509 *issuer,
+                     int extension,
+                     std::string value)
         {
-            unsigned char identifier[64];
-            std::size_t size = sizeof(identifier);
-            Check(gnutls_x509_privkey_get_key_id(key,
-                                                 GNUTLS_KEYID_USE_SHA256,
-                                                 identifier,
-                                                 &size)
-                      == 0,
-                  "key id");
-            Check(gnutls_x509_crt_set_subject_key_id(certificate,
-                                                     identifier,
-                                                     size)
-                      == 0,
-                  "subject key id");
+            X509V3_CTX context;
+            X509V3_set_ctx(&context, issuer, certificate, nullptr, nullptr, 0);
+            X509_EXTENSION *made = X509V3_EXT_conf_nid(nullptr,
+                                                       &context,
+                                                       extension,
+                                                       value.data());
+            Check(made != nullptr && X509_add_ext(certificate, made, -1) == 1,
+                  "extension " + value);
+            X509_EXTENSION_free(made);
+        }
+
+        void
+        Sign(X509 *certificate, X509 *issuer, EVP_PKEY *issuerKey)
+        {
+            Check(
+                X509_set_issuer_name(certificate, X509_get_subject_name(issuer))
+                        == 1
+                    && X509_sign(certificate, issuerKey, EVP_sha256()) > 0,
+                "signature");
+        }
+
+        template<typename Write>
+        std::string
+        Pem(Write write)
+        {
+            BIO *output = BIO_new(BIO_s_mem());
+            Check(output != nullptr && write(output) == 1, "export");
+            char *data = nullptr;
+            const long size = BIO_get_mem_data(output, &data);
+            std::string pem(data, static_cast<std::size_t>(size));
+            BIO_free(output);
+            return pem;
+        }
+
+        std::string
+        PemOf(X509 *certificate)
+        {
+            return Pem([&](BIO *output) {
+                return PEM_write_bio_X509(output, certificate);
+            });
+        }
+
+        // The server's side of the callbacks, on a blocking socket with
+        // timeouts. send() must not raise SIGPIPE when the client has left.
+        ssize_t
+        ReadSocket(struct tls *, void *buffer, std::size_t size, void *socket)
+        {
+            return recv(*static_cast<int *>(socket), buffer, size, 0);
+        }
+
+        ssize_t
+        WriteSocket(struct tls *,
+                    const void *buffer,
+                    std::size_t size,
+                    void *socket)
+        {
+#if defined(MSG_NOSIGNAL)
+            constexpr int kFlags = MSG_NOSIGNAL;
+#else
+            constexpr int kFlags = 0; // SO_NOSIGPIPE is set instead.
+#endif
+            return send(*static_cast<int *>(socket), buffer, size, kFlags);
+        }
+
+        void
+        CloseOnExec(int socket)
+        {
+            Check(fcntl(socket, F_SETFD, FD_CLOEXEC) == 0, "fcntl");
         }
     } // namespace
 
     TlsServer::TlsServer(Handler handler, const ServerOptions &options)
         : handler_(std::move(handler))
+        , rawHandshake_(options.rawHandshake)
     {
-        gnutls_x509_privkey_t authorityKey = NewKey();
-        gnutls_x509_crt_t authority
+        EVP_PKEY *authorityKey = NewKey();
+        X509 *authority
             = NewCertificate("Tazelish test authority", authorityKey, 1, false);
-        Check(gnutls_x509_crt_set_basic_constraints(authority, 1, -1) == 0,
-              "constraints");
-        Check(gnutls_x509_crt_set_key_usage(authority, GNUTLS_KEY_KEY_CERT_SIGN)
-                  == 0,
-              "key usage");
-        SetKeyIdentifier(authority, authorityKey);
-        Check(gnutls_x509_crt_sign2(authority,
-                                    authority,
-                                    authorityKey,
-                                    GNUTLS_DIG_SHA256,
-                                    0)
-                  == 0,
-              "self signature");
+        AddExtension(authority,
+                     authority,
+                     NID_basic_constraints,
+                     "critical,CA:TRUE");
+        AddExtension(authority,
+                     authority,
+                     NID_key_usage,
+                     "critical,keyCertSign");
+        AddExtension(authority, authority, NID_subject_key_identifier, "hash");
+        Sign(authority, authority, authorityKey);
 
-        gnutls_x509_privkey_t serverKey = NewKey();
-        gnutls_x509_crt_t server = NewCertificate(options.certificateName,
-                                                  serverKey,
-                                                  2,
-                                                  options.expiredCertificate);
-        Check(gnutls_x509_crt_set_basic_constraints(server, 0, -1) == 0,
-              "constraints");
-        Check(
-            gnutls_x509_crt_set_key_usage(server, GNUTLS_KEY_DIGITAL_SIGNATURE)
-                == 0,
-            "key usage");
-        Check(gnutls_x509_crt_set_key_purpose_oid(server,
-                                                  GNUTLS_KP_TLS_WWW_SERVER,
-                                                  0)
-                  == 0,
-              "purpose");
-        Check(gnutls_x509_crt_set_subject_alt_name(
-                  server,
-                  GNUTLS_SAN_DNSNAME,
-                  options.certificateName.data(),
-                  static_cast<unsigned>(options.certificateName.size()),
-                  GNUTLS_FSAN_SET)
-                  == 0,
-              "alternative name");
-        Check(gnutls_x509_crt_sign2(server,
-                                    authority,
-                                    authorityKey,
-                                    GNUTLS_DIG_SHA256,
-                                    0)
-                  == 0,
-              "signature");
+        EVP_PKEY *serverKey = NewKey();
+        X509 *server = NewCertificate(options.certificateName,
+                                      serverKey,
+                                      2,
+                                      options.expiredCertificate);
+        in_addr address4{};
+        const bool isAddress
+            = inet_pton(AF_INET, options.certificateName.c_str(), &address4)
+              == 1;
+        AddExtension(server, authority, NID_basic_constraints, "CA:FALSE");
+        AddExtension(server,
+                     authority,
+                     NID_key_usage,
+                     "critical,digitalSignature");
+        AddExtension(server, authority, NID_ext_key_usage, "serverAuth");
+        AddExtension(server,
+                     authority,
+                     NID_subject_alt_name,
+                     (isAddress ? "IP:" : "DNS:") + options.certificateName);
+        AddExtension(server, authority, NID_subject_key_identifier, "hash");
+        AddExtension(server, authority, NID_authority_key_identifier, "keyid");
+        Sign(server, authority, authorityKey);
 
-        gnutls_datum_t pem{ nullptr, 0 };
-        Check(gnutls_x509_crt_export2(authority, GNUTLS_X509_FMT_PEM, &pem)
-                  == 0,
-              "export");
-        WriteText(directory_ / "ca.pem",
-                  std::string_view(reinterpret_cast<const char *>(pem.data),
-                                   pem.size));
-        gnutls_free(pem.data);
+        WriteText(directory_ / "ca.pem", PemOf(authority));
+        const std::string certificate = PemOf(server);
+        const std::string key = Pem([&](BIO *output) {
+            return PEM_write_bio_PrivateKey(output,
+                                            serverKey,
+                                            nullptr,
+                                            nullptr,
+                                            0,
+                                            nullptr,
+                                            nullptr);
+        });
+        X509_free(server);
+        X509_free(authority);
+        EVP_PKEY_free(serverKey);
+        EVP_PKEY_free(authorityKey);
 
-        Check(gnutls_certificate_allocate_credentials(&credentials_) == 0,
-              "credentials");
-        Check(
-            gnutls_certificate_set_x509_key(credentials_, &server, 1, serverKey)
-                == 0,
-            "server credentials");
-        gnutls_x509_crt_deinit(server);
-        gnutls_x509_crt_deinit(authority);
-        gnutls_x509_privkey_deinit(serverKey);
-        gnutls_x509_privkey_deinit(authorityKey);
+        config_ = tls_config_new();
+        context_ = tls_server();
+        Check(config_ != nullptr && context_ != nullptr, "server init");
+        const unsigned protocols
+            = options.protocols != 0
+                  ? options.protocols
+                  : (TLS_PROTOCOL_TLSv1_2 | TLS_PROTOCOL_TLSv1_3);
+        Check(tls_config_set_protocols(config_, protocols) == 0
+                  && tls_config_set_keypair_mem(
+                         config_,
+                         reinterpret_cast<const std::uint8_t *>(
+                             certificate.data()),
+                         certificate.size(),
+                         reinterpret_cast<const std::uint8_t *>(key.data()),
+                         key.size())
+                         == 0
+                  && tls_configure(context_, config_) == 0,
+              "server configuration");
 
-        listener_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        listener_ = socket(AF_INET, SOCK_STREAM, 0);
         Check(listener_ >= 0, "socket");
+        CloseOnExec(listener_);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -214,7 +280,8 @@ namespace Canonique::Tazelish::Testing
             connection.join();
         }
         close(listener_);
-        gnutls_certificate_free_credentials(credentials_);
+        tls_free(context_);
+        tls_config_free(config_);
     }
 
     std::string
@@ -228,6 +295,19 @@ namespace Canonique::Tazelish::Testing
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         return requests_;
+    }
+
+    std::string
+    TlsServer::AnswerToRawHandshake(int seconds)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        Check(answeredCondition_.wait_for(lock,
+                                          std::chrono::seconds(seconds),
+                                          [this] {
+                                              return answer_.has_value();
+                                          }),
+              "no answer to the raw handshake");
+        return answer_.value_or(std::string());
     }
 
     bool
@@ -251,15 +331,49 @@ namespace Canonique::Tazelish::Testing
             {
                 continue;
             }
-            const int socket
-                = accept4(listener_, nullptr, nullptr, SOCK_CLOEXEC);
+            const int socket = accept(listener_, nullptr, nullptr);
             if (socket >= 0)
             {
+                CloseOnExec(socket);
                 connections_.emplace_back([this, socket] {
                     Serve(socket);
                 });
             }
         }
+    }
+
+    void
+    TlsServer::AnswerRaw(int socket, const std::string &hello)
+    {
+        char buffer[4096];
+        // The client's first flight, then whatever it says to the answer.
+        if (recv(socket, buffer, sizeof(buffer), 0) > 0 && !hello.empty())
+        {
+            const ssize_t written
+                = WriteSocket(nullptr, hello.data(), hello.size(), &socket);
+            Check(written == static_cast<ssize_t>(hello.size()),
+                  "raw handshake");
+        }
+        std::string answer;
+        while (!stopping_)
+        {
+            pollfd waiting{ socket, POLLIN, 0 };
+            if (poll(&waiting, 1, 50) <= 0)
+            {
+                continue;
+            }
+            const ssize_t received = recv(socket, buffer, sizeof(buffer), 0);
+            if (received <= 0)
+            {
+                break;
+            }
+            answer.append(buffer, static_cast<std::size_t>(received));
+        }
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            answer_ = answer;
+        }
+        answeredCondition_.notify_all();
     }
 
     void
@@ -269,31 +383,30 @@ namespace Canonique::Tazelish::Testing
         timeval limit{ 5, 0 };
         setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
         setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
-
-        gnutls_session_t session = nullptr;
-        Check(gnutls_init(&session, GNUTLS_SERVER | GNUTLS_NO_SIGNAL) == 0,
-              "session");
-        Check(gnutls_set_default_priority(session) == 0, "priority");
-        Check(gnutls_credentials_set(session,
-                                     GNUTLS_CRD_CERTIFICATE,
-                                     credentials_)
-                  == 0,
-              "session credentials");
-        gnutls_transport_set_int(session, socket);
-        int result = 0;
-        do
+#if defined(SO_NOSIGPIPE)
+        const int enabled = 1;
+        setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+        if (rawHandshake_)
         {
-            result = gnutls_handshake(session);
-        } while (result < 0 && result != GNUTLS_E_AGAIN
-                 && gnutls_error_is_fatal(result) == 0);
+            AnswerRaw(socket, *rawHandshake_);
+            close(socket);
+            return;
+        }
+
+        struct tls *session = nullptr;
+        Check(
+            tls_accept_cbs(context_, &session, ReadSocket, WriteSocket, &socket)
+                == 0,
+            "session");
+        const bool connected = tls_handshake(session) == 0;
 
         std::string request;
-        while (result == 0 && request.find("\r\n\r\n") == std::string::npos
+        while (connected && request.find("\r\n\r\n") == std::string::npos
                && request.size() < 65536)
         {
             char buffer[4096];
-            const ssize_t received
-                = gnutls_record_recv(session, buffer, sizeof(buffer));
+            const ssize_t received = tls_read(session, buffer, sizeof(buffer));
             if (received <= 0)
             {
                 break;
@@ -315,10 +428,9 @@ namespace Canonique::Tazelish::Testing
             std::size_t sent = 0;
             while (sent < reply.bytes.size())
             {
-                const ssize_t written
-                    = gnutls_record_send(session,
-                                         reply.bytes.data() + sent,
-                                         reply.bytes.size() - sent);
+                const ssize_t written = tls_write(session,
+                                                  reply.bytes.data() + sent,
+                                                  reply.bytes.size() - sent);
                 if (written <= 0)
                 {
                     break;
@@ -345,10 +457,11 @@ namespace Canonique::Tazelish::Testing
             }
             if (reply.closeNotify)
             {
-                gnutls_bye(session, GNUTLS_SHUT_WR);
+                // A client that has already left is not an error here.
+                tls_close(session);
             }
         }
-        gnutls_deinit(session);
+        tls_free(session);
 
         // Closing with unread input would reset the connection and could
         // discard what was just sent.

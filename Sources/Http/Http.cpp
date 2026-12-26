@@ -2,16 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
-#include <cstring>
+#include <chrono>
+#include <climits>
 #include <fmt/format.h>
 #include <fstream>
-#include <gnutls/gnutls.h>
-#include <gnutls/x509.h>
 
 #include "Canonique/Http/Http.hpp"
 #include "Canonique/Text/Text.hpp"
 
 #if defined(_WIN32)
+// Keeps wincrypt.h, whose names collide with LibreSSL's, out of windows.h.
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
 #    include <winsock2.h>
 #    include <ws2tcpip.h>
 using SocketHandle = SOCKET;
@@ -23,17 +29,31 @@ constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
 #    include <netinet/in.h>
 #    include <poll.h>
 #    include <sys/socket.h>
-#    include <sys/time.h>
 #    include <unistd.h>
 using SocketHandle = int;
 constexpr SocketHandle kInvalidSocket = -1;
 #endif
+
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <tls.h>
 
 namespace Canonique::Tazelish
 {
     namespace
     {
         constexpr std::string_view kUserAgent = "tazelish/0.1.0";
+        /// Limits on what is read into memory as trusted certificates.
+        constexpr std::size_t kMaximumCaFileBytes = 16U << 20U;
+        constexpr std::size_t kMaximumCertificateBytes = 64U << 10U;
+        constexpr std::string_view kCertificateMarker
+            = "-----BEGIN CERTIFICATE-----";
+        /// How long one wait lasts before cancellation is looked at again.
+        constexpr long long kWaitSliceMilliseconds = 100;
+
+        using Clock = std::chrono::steady_clock;
 
         void
         CloseSocket(SocketHandle socket)
@@ -45,17 +65,125 @@ namespace Canonique::Tazelish
 #endif
         }
 
-        bool
-        IsIpLiteral(std::string_view host)
+        int
+        SocketError()
         {
-            if (host.find(':') != std::string_view::npos)
+#if defined(_WIN32)
+            return WSAGetLastError();
+#else
+            return errno;
+#endif
+        }
+
+        /// Whether a socket call only has to be made again once the socket is
+        /// ready.
+        bool
+        IsRetryable(int error)
+        {
+#if defined(_WIN32)
+            return error == WSAEWOULDBLOCK || error == WSAEINTR
+                   || error == WSAEINPROGRESS;
+#else
+            return error == EAGAIN || error == EWOULDBLOCK || error == EINTR
+                   || error == EINPROGRESS;
+#endif
+        }
+
+        enum class Wait : std::uint8_t
+        {
+            kReady,
+            kTimedOut,
+            kCancelled,
+            kFailed,
+        };
+
+        /// Waits until the socket is ready for `events`, the deadline passes or
+        /// cancellation is requested.
+        Wait
+        WaitFor(SocketHandle socket, short events, Clock::time_point deadline)
+        {
+            for (;;)
             {
-                return true; // IPv6
+                if (CancellationRequested())
+                {
+                    return Wait::kCancelled;
+                }
+                const long long left
+                    = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - Clock::now())
+                          .count();
+                if (left <= 0)
+                {
+                    return Wait::kTimedOut;
+                }
+                const int slice
+                    = static_cast<int>(std::min(left, kWaitSliceMilliseconds));
+#if defined(_WIN32)
+                WSAPOLLFD descriptor{ socket, events, 0 };
+                const int ready = WSAPoll(&descriptor, 1, slice);
+#else
+                pollfd descriptor{ socket, events, 0 };
+                const int ready = ::poll(&descriptor, 1, slice);
+#endif
+                if (ready > 0)
+                {
+                    return Wait::kReady;
+                }
+                if (ready < 0 && !IsRetryable(SocketError()))
+                {
+                    return Wait::kFailed;
+                }
             }
-            return !host.empty()
-                   && std::all_of(host.begin(), host.end(), [](char c) {
-                          return (c >= '0' && c <= '9') || c == '.';
-                      });
+        }
+
+        Clock::time_point
+        DeadlineAfter(int seconds)
+        {
+            return Clock::now() + std::chrono::seconds(seconds);
+        }
+
+        std::optional<std::string>
+        ReadCaFile(const std::string &path)
+        {
+            std::ifstream file(path, std::ios::binary);
+            if (!file)
+            {
+                return std::nullopt;
+            }
+            std::string content;
+            char buffer[1U << 14U];
+            while (file)
+            {
+                file.read(buffer, sizeof buffer);
+                content.append(buffer, static_cast<std::size_t>(file.gcount()));
+                if (content.size() > kMaximumCaFileBytes)
+                {
+                    return std::nullopt;
+                }
+            }
+            if (file.bad())
+            {
+                return std::nullopt;
+            }
+            return content;
+        }
+
+        std::string
+        SystemRoots()
+        {
+#if defined(_WIN32)
+            return PemOfCertificates(WindowsRootCertificates());
+#elif defined(__APPLE__)
+            return ReadSystemBundle({ "/etc/ssl/cert.pem" });
+#else
+            // Debian, Ubuntu, Arch and Alpine; Fedora and RHEL; openSUSE.
+            return ReadSystemBundle(
+                { "/etc/ssl/certs/ca-certificates.crt",
+                  "/etc/pki/tls/certs/ca-bundle.crt",
+                  "/etc/ssl/ca-bundle.pem",
+                  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+                  "/etc/ssl/cert.pem" });
+#endif
         }
 
         bool
@@ -81,14 +209,8 @@ namespace Canonique::Tazelish
             operator=(const TlsConnection &) = delete;
             ~TlsConnection()
             {
-                if (session_ != nullptr)
-                {
-                    gnutls_deinit(session_);
-                }
-                if (credentials_ != nullptr)
-                {
-                    gnutls_certificate_free_credentials(credentials_);
-                }
+                tls_free(tls_);
+                tls_config_free(config_);
                 if (socket_ != kInvalidSocket)
                 {
                     CloseSocket(socket_);
@@ -98,118 +220,16 @@ namespace Canonique::Tazelish
             Status
             Connect(const HttpsUrl &url, const HttpOptions &options)
             {
-                if (auto connected = ConnectSocket(url, options.timeoutSeconds);
-                    !connected)
+                timeoutSeconds_ = options.timeoutSeconds;
+                if (auto connected = ConnectSocket(url); !connected)
                 {
                     return connected;
                 }
-                int result
-                    = gnutls_certificate_allocate_credentials(&credentials_);
-                if (result < 0)
+                if (auto configured = Configure(url, options); !configured)
                 {
-                    return Fail(Diag::kTlsFailure,
-                                fmt::format("GnuTLS credentials: {}",
-                                            gnutls_strerror(result)));
+                    return configured;
                 }
-                const int systemCertificates
-                    = gnutls_certificate_set_x509_system_trust(credentials_);
-                int extraCertificates = 0;
-                if (options.extraCaFile)
-                {
-                    extraCertificates = gnutls_certificate_set_x509_trust_file(
-                        credentials_,
-                        options.extraCaFile->c_str(),
-                        GNUTLS_X509_FMT_PEM);
-                    if (extraCertificates < 0)
-                    {
-                        return Fail(
-                            Diag::kTlsFailure,
-                            fmt::format("could not load the CA file {}: {}",
-                                        *options.extraCaFile,
-                                        gnutls_strerror(extraCertificates)));
-                    }
-                }
-                if (systemCertificates <= 0 && extraCertificates <= 0)
-                {
-                    return Fail(Diag::kTlsFailure,
-                                "no trusted CA certificates were found in the "
-                                "system trust store");
-                }
-                result
-                    = gnutls_init(&session_, GNUTLS_CLIENT | GNUTLS_NO_SIGNAL);
-                if (result < 0)
-                {
-                    return Fail(Diag::kTlsFailure,
-                                fmt::format("GnuTLS session: {}",
-                                            gnutls_strerror(result)));
-                }
-                result = gnutls_priority_set_direct(
-                    session_,
-                    "NORMAL:-VERS-ALL:+VERS-TLS1.3:+VERS-TLS1.2",
-                    nullptr);
-                if (result < 0)
-                {
-                    return Fail(Diag::kTlsFailure,
-                                fmt::format("GnuTLS priorities: {}",
-                                            gnutls_strerror(result)));
-                }
-                gnutls_credentials_set(session_,
-                                       GNUTLS_CRD_CERTIFICATE,
-                                       credentials_);
-                if (!IsIpLiteral(url.host))
-                {
-                    gnutls_server_name_set(session_,
-                                           GNUTLS_NAME_DNS,
-                                           url.host.data(),
-                                           url.host.size());
-                }
-                // Verify the chain against the trust store and the certificate
-                // against the host name.
-                gnutls_session_set_verify_cert(session_, url.host.c_str(), 0);
-                gnutls_transport_set_int(session_, static_cast<int>(socket_));
-                gnutls_handshake_set_timeout(
-                    session_,
-                    static_cast<unsigned>(options.timeoutSeconds) * 1000u);
-                do
-                {
-                    if (CancellationRequested())
-                    {
-                        return Fail(Diag::kInterrupted,
-                                    "interrupted during the TLS handshake");
-                    }
-                    result = gnutls_handshake(session_);
-                } while (result < 0 && gnutls_error_is_fatal(result) == 0);
-                if (result < 0)
-                {
-                    if (result == GNUTLS_E_CERTIFICATE_VERIFICATION_ERROR)
-                    {
-                        const unsigned status
-                            = gnutls_session_get_verify_cert_status(session_);
-                        gnutls_datum_t text{};
-                        gnutls_certificate_verification_status_print(
-                            status,
-                            gnutls_certificate_type_get(session_),
-                            &text,
-                            0);
-                        std::string message
-                            = text.data != nullptr
-                                  ? std::string(
-                                        reinterpret_cast<char *>(text.data),
-                                        text.size)
-                                  : std::string("verification failed");
-                        gnutls_free(text.data);
-                        return Fail(Diag::kTlsFailure,
-                                    fmt::format("the certificate of {} could "
-                                                "not be verified: {}",
-                                                url.host,
-                                                message));
-                    }
-                    return Fail(Diag::kTlsFailure,
-                                fmt::format("TLS handshake with {} failed: {}",
-                                            url.host,
-                                            gnutls_strerror(result)));
-                }
-                return {};
+                return Handshake(url);
             }
 
             Status
@@ -217,32 +237,37 @@ namespace Canonique::Tazelish
             {
                 while (!data.empty())
                 {
-                    const auto sent = gnutls_record_send(session_,
-                                                         data.data(),
-                                                         data.size());
-                    if (sent < 0)
+                    if (CancellationRequested())
                     {
-                        if (sent == GNUTLS_E_INTERRUPTED
-                            || sent == GNUTLS_E_AGAIN)
-                        {
-                            if (CancellationRequested())
-                            {
-                                return Fail(
-                                    Diag::kInterrupted,
+                        return Fail(Diag::kInterrupted,
                                     "interrupted while sending the request");
-                            }
-                            if (sent == GNUTLS_E_AGAIN)
-                            {
-                                return Fail(
-                                    Diag::kNetworkTimeout,
-                                    "timed out while sending the request");
-                            }
+                    }
+                    const auto sent = tls_write(tls_, data.data(), data.size());
+                    if (sent == TLS_WANT_POLLIN || sent == TLS_WANT_POLLOUT)
+                    {
+                        const Wait waited
+                            = Await(sent, DeadlineAfter(timeoutSeconds_));
+                        if (waited == Wait::kCancelled)
+                        {
+                            return Fail(
+                                Diag::kInterrupted,
+                                "interrupted while sending the request");
+                        }
+                        if (waited == Wait::kTimedOut)
+                        {
+                            return Fail(Diag::kNetworkTimeout,
+                                        "timed out while sending the request");
+                        }
+                        if (waited == Wait::kReady)
+                        {
                             continue;
                         }
-                        return Fail(Diag::kConnectionFailed,
-                                    fmt::format("sending failed: {}",
-                                                gnutls_strerror(
-                                                    static_cast<int>(sent))));
+                    }
+                    if (sent <= 0)
+                    {
+                        return Fail(
+                            Diag::kConnectionFailed,
+                            fmt::format("sending failed: {}", LastError()));
                     }
                     data.remove_prefix(static_cast<std::size_t>(sent));
                 }
@@ -269,38 +294,244 @@ namespace Canonique::Tazelish
                         return Fail(Diag::kInterrupted,
                                     "interrupted while receiving");
                     }
-                    const auto received
-                        = gnutls_record_recv(session_, buffer, size);
-                    if (received >= 0)
+                    const auto received = tls_read(tls_, buffer, size);
+                    if (received > 0)
                     {
                         return static_cast<std::size_t>(received);
                     }
-                    if (received == GNUTLS_E_INTERRUPTED)
+                    if (received == 0)
                     {
-                        continue;
+                        // A close_notify ends the session before the socket is
+                        // read to its end. The caller checks whether the body
+                        // is complete.
+                        truncated_ = peerClosed_;
+                        return std::size_t{ 0 };
                     }
-                    if (received == GNUTLS_E_AGAIN)
+                    if (received == TLS_WANT_POLLIN
+                        || received == TLS_WANT_POLLOUT)
                     {
-                        return Fail(Diag::kNetworkTimeout,
-                                    "the server stopped responding");
+                        const Wait waited
+                            = Await(received, DeadlineAfter(timeoutSeconds_));
+                        if (waited == Wait::kReady)
+                        {
+                            continue;
+                        }
+                        if (waited == Wait::kCancelled)
+                        {
+                            return Fail(Diag::kInterrupted,
+                                        "interrupted while receiving");
+                        }
+                        if (waited == Wait::kTimedOut)
+                        {
+                            return Fail(Diag::kNetworkTimeout,
+                                        "the server stopped responding");
+                        }
                     }
-                    if (received == GNUTLS_E_PREMATURE_TERMINATION)
-                    {
-                        truncated_ = true;
-                        return std::size_t{
-                            0
-                        }; // The caller checks whether the body is complete.
-                    }
-                    return Fail(Diag::kConnectionFailed,
-                                fmt::format("receiving failed: {}",
-                                            gnutls_strerror(
-                                                static_cast<int>(received))));
+                    return Fail(
+                        Diag::kConnectionFailed,
+                        fmt::format("receiving failed: {}", LastError()));
                 }
             }
 
         private:
+            /// libtls reads and writes through these, so that no write raises
+            /// SIGPIPE and every wait is ours.
+            static ssize_t
+            ReadSocket(struct tls *, void *buffer, std::size_t size, void *self)
+            {
+                auto &connection = *static_cast<TlsConnection *>(self);
+#if defined(_WIN32)
+                const int received = ::recv(
+                    connection.socket_,
+                    static_cast<char *>(buffer),
+                    static_cast<int>(std::min<std::size_t>(size, INT_MAX)),
+                    0);
+#else
+                const auto received
+                    = ::recv(connection.socket_, buffer, size, 0);
+#endif
+                if (received > 0)
+                {
+                    return received;
+                }
+                if (received == 0)
+                {
+                    connection.peerClosed_ = true;
+                    return 0;
+                }
+                return IsRetryable(SocketError()) ? TLS_WANT_POLLIN : -1;
+            }
+
+            static ssize_t
+            WriteSocket(struct tls *,
+                        const void *buffer,
+                        std::size_t size,
+                        void *self)
+            {
+                auto &connection = *static_cast<TlsConnection *>(self);
+#if defined(_WIN32)
+                const int sent = ::send(
+                    connection.socket_,
+                    static_cast<const char *>(buffer),
+                    static_cast<int>(std::min<std::size_t>(size, INT_MAX)),
+                    0);
+#else
+#    if defined(MSG_NOSIGNAL)
+                constexpr int kFlags = MSG_NOSIGNAL;
+#    else
+                constexpr int kFlags = 0; // SO_NOSIGPIPE is set instead.
+#    endif
+                const auto sent
+                    = ::send(connection.socket_, buffer, size, kFlags);
+#endif
+                if (sent >= 0)
+                {
+                    return sent;
+                }
+                return IsRetryable(SocketError()) ? TLS_WANT_POLLOUT : -1;
+            }
+
+            Wait
+            Await(ssize_t wanted, Clock::time_point deadline) const
+            {
+                return WaitFor(socket_,
+                               static_cast<short>(wanted == TLS_WANT_POLLIN
+                                                      ? POLLIN
+                                                      : POLLOUT),
+                               deadline);
+            }
+
+            std::string
+            LastError() const
+            {
+                const char *message = tls_error(tls_);
+                return message != nullptr ? message : "unknown error";
+            }
+
             Status
-            ConnectSocket(const HttpsUrl &url, int timeoutSeconds)
+            Configure(const HttpsUrl &url, const HttpOptions &options)
+            {
+                auto roots = TrustRoots(SystemRoots(), options.extraCaFile);
+                if (!roots)
+                {
+                    return Fail(roots.error());
+                }
+                config_ = tls_config_new();
+                tls_ = tls_client();
+                if (config_ == nullptr || tls_ == nullptr)
+                {
+                    return Fail(Diag::kTlsFailure, "LibreSSL: out of memory");
+                }
+                // The certificate chain, its validity period and the host name
+                // are verified unless a libtls configuration says otherwise.
+                // Nothing here does.
+                if (tls_config_set_protocols(config_,
+                                             TLS_PROTOCOL_TLSv1_2
+                                                 | TLS_PROTOCOL_TLSv1_3)
+                        != 0
+                    || tls_config_set_ca_mem(
+                           config_,
+                           reinterpret_cast<const std::uint8_t *>(
+                               roots->data()),
+                           roots->size())
+                           != 0)
+                {
+                    const char *message = tls_config_error(config_);
+                    return Fail(Diag::kTlsFailure,
+                                fmt::format("LibreSSL configuration: {}",
+                                            message != nullptr
+                                                ? message
+                                                : "unknown error"));
+                }
+                if (tls_configure(tls_, config_) != 0
+                    || tls_connect_cbs(tls_,
+                                       ReadSocket,
+                                       WriteSocket,
+                                       this,
+                                       url.host.c_str())
+                           != 0)
+                {
+                    return Fail(
+                        Diag::kTlsFailure,
+                        fmt::format("LibreSSL session: {}", LastError()));
+                }
+                return {};
+            }
+
+            Status
+            Handshake(const HttpsUrl &url)
+            {
+                // One deadline for the whole handshake, however slowly it
+                // moves.
+                const auto deadline = DeadlineAfter(timeoutSeconds_);
+                for (;;)
+                {
+                    if (CancellationRequested())
+                    {
+                        return Fail(Diag::kInterrupted,
+                                    "interrupted during the TLS handshake");
+                    }
+                    const int result = tls_handshake(tls_);
+                    if (result == 0)
+                    {
+                        return {};
+                    }
+                    if (result == TLS_WANT_POLLIN || result == TLS_WANT_POLLOUT)
+                    {
+                        const Wait waited = Await(result, deadline);
+                        if (waited == Wait::kReady)
+                        {
+                            continue;
+                        }
+                        if (waited == Wait::kCancelled)
+                        {
+                            return Fail(Diag::kInterrupted,
+                                        "interrupted during the TLS handshake");
+                        }
+                        return Fail(
+                            Diag::kTlsFailure,
+                            fmt::format("TLS handshake with {} failed: {}",
+                                        url.host,
+                                        waited == Wait::kTimedOut
+                                            ? "timed out"
+                                            : "the socket failed"));
+                    }
+                    return Fail(HandshakeFailure(url.host, LastError()));
+                }
+            }
+
+            /// Says when it is the certificate that was refused: its chain or
+            /// validity period, or the name in it.
+            static Error
+            HandshakeFailure(const std::string &host, std::string_view reason)
+            {
+                constexpr std::string_view kChain
+                    = "certificate verification failed: ";
+                const bool chain = StartsWith(reason, kChain);
+                if (chain)
+                {
+                    reason.remove_prefix(kChain.size());
+                }
+                if (chain
+                    || reason.find("not present in server certificate")
+                           != std::string_view::npos)
+                {
+                    return Error{ Diag::kTlsFailure,
+                                  fmt::format("the certificate of {} could not "
+                                              "be verified: {}",
+                                              host,
+                                              reason),
+                                  {} };
+                }
+                return Error{ Diag::kTlsFailure,
+                              fmt::format("TLS handshake with {} failed: {}",
+                                          host,
+                                          reason),
+                              {} };
+            }
+
+            Status
+            ConnectSocket(const HttpsUrl &url)
             {
 #if defined(_WIN32)
                 static const bool started = [] {
@@ -346,7 +577,7 @@ namespace Canonique::Tazelish
                     }
                     if (ConnectWithTimeout(candidate,
                                            address,
-                                           timeoutSeconds,
+                                           timeoutSeconds_,
                                            lastError))
                     {
                         socket_ = candidate;
@@ -371,121 +602,100 @@ namespace Canonique::Tazelish
                 return {};
             }
 
+            /// Leaves the socket non-blocking.
             static bool
             ConnectWithTimeout(SocketHandle socket,
                                const addrinfo *address,
                                int timeoutSeconds,
                                std::string &error)
             {
-#if defined(_WIN32)
-                u_long nonBlocking = 1;
-                ioctlsocket(socket, FIONBIO, &nonBlocking);
-                int result = ::connect(socket,
-                                       address->ai_addr,
-                                       static_cast<int>(address->ai_addrlen));
-                if (result != 0 && WSAGetLastError() != WSAEWOULDBLOCK)
+                if (!Prepare(socket))
                 {
-                    error = SystemErrorMessage(WSAGetLastError());
+                    error = SystemErrorMessage(SocketError());
                     return false;
                 }
-                WSAPOLLFD descriptor{ socket, POLLOUT, 0 };
-                if (WSAPoll(&descriptor, 1, timeoutSeconds * 1000) <= 0)
+#if defined(_WIN32)
+                const int length = static_cast<int>(address->ai_addrlen);
+#else
+                const socklen_t length = address->ai_addrlen;
+#endif
+                if (::connect(socket, address->ai_addr, length) == 0)
                 {
-                    error = "timed out";
+                    return true;
+                }
+                if (!IsRetryable(SocketError()))
+                {
+                    error = SystemErrorMessage(SocketError());
+                    return false;
+                }
+                const Wait waited
+                    = WaitFor(socket, POLLOUT, DeadlineAfter(timeoutSeconds));
+                if (waited != Wait::kReady)
+                {
+                    error = waited == Wait::kTimedOut
+                                ? "timed out"
+                                : SystemErrorMessage(SocketError());
                     return false;
                 }
                 int socketError = 0;
-                int length = sizeof socketError;
-                getsockopt(socket,
-                           SOL_SOCKET,
-                           SO_ERROR,
-                           reinterpret_cast<char *>(&socketError),
-                           &length);
+#if defined(_WIN32)
+                int size = sizeof socketError;
+                auto *value = reinterpret_cast<char *>(&socketError);
+#else
+                socklen_t size = sizeof socketError;
+                int *value = &socketError;
+#endif
+                if (getsockopt(socket, SOL_SOCKET, SO_ERROR, value, &size) != 0)
+                {
+                    error = SystemErrorMessage(SocketError());
+                    return false;
+                }
                 if (socketError != 0)
                 {
                     error = SystemErrorMessage(socketError);
                     return false;
                 }
-                nonBlocking = 0;
-                ioctlsocket(socket, FIONBIO, &nonBlocking);
-                const DWORD timeout = static_cast<DWORD>(timeoutSeconds) * 1000;
-                setsockopt(socket,
-                           SOL_SOCKET,
-                           SO_RCVTIMEO,
-                           reinterpret_cast<const char *>(&timeout),
-                           sizeof timeout);
-                setsockopt(socket,
-                           SOL_SOCKET,
-                           SO_SNDTIMEO,
-                           reinterpret_cast<const char *>(&timeout),
-                           sizeof timeout);
                 return true;
+            }
+
+            /// Non-blocking, not inherited by a program this one starts, and no
+            /// SIGPIPE where send() cannot say so.
+            static bool
+            Prepare(SocketHandle socket)
+            {
+#if defined(_WIN32)
+                u_long nonBlocking = 1;
+                return ioctlsocket(socket, FIONBIO, &nonBlocking) == 0;
 #else
                 const int flags = fcntl(socket, F_GETFL, 0);
-                const auto nonBlocking = static_cast<unsigned>(O_NONBLOCK);
-                fcntl(socket,
-                      F_SETFL,
-                      static_cast<int>(static_cast<unsigned>(flags)
-                                       | nonBlocking));
-                fcntl(socket, F_SETFD, FD_CLOEXEC);
-                int result
-                    = ::connect(socket, address->ai_addr, address->ai_addrlen);
-                if (result != 0 && errno != EINPROGRESS)
-                {
-                    error = SystemErrorMessage(errno);
-                    return false;
-                }
-                if (result != 0)
-                {
-                    pollfd descriptor{ socket, POLLOUT, 0 };
-                    int polled = 0;
-                    do
-                    {
-                        polled = ::poll(&descriptor, 1, timeoutSeconds * 1000);
-                    } while (polled < 0 && errno == EINTR
-                             && !CancellationRequested());
-                    if (polled <= 0)
-                    {
-                        error = polled == 0 ? "timed out"
-                                            : SystemErrorMessage(errno);
-                        return false;
-                    }
-                    int socketError = 0;
-                    socklen_t length = sizeof socketError;
-                    getsockopt(socket,
-                               SOL_SOCKET,
-                               SO_ERROR,
-                               &socketError,
-                               &length);
-                    if (socketError != 0)
-                    {
-                        error = SystemErrorMessage(socketError);
-                        return false;
-                    }
-                }
-                fcntl(socket,
-                      F_SETFL,
-                      static_cast<int>(static_cast<unsigned>(flags)
-                                       & ~nonBlocking));
-                timeval timeout{};
-                timeout.tv_sec = timeoutSeconds;
-                setsockopt(socket,
-                           SOL_SOCKET,
-                           SO_RCVTIMEO,
-                           &timeout,
-                           sizeof timeout);
-                setsockopt(socket,
-                           SOL_SOCKET,
-                           SO_SNDTIMEO,
-                           &timeout,
-                           sizeof timeout);
-                return true;
+                bool prepared
+                    = flags >= 0
+                      && fcntl(socket,
+                               F_SETFL,
+                               static_cast<int>(
+                                   static_cast<unsigned>(flags)
+                                   | static_cast<unsigned>(O_NONBLOCK)))
+                             == 0
+                      && fcntl(socket, F_SETFD, FD_CLOEXEC) == 0;
+#    if defined(SO_NOSIGPIPE)
+                const int enabled = 1;
+                prepared = prepared
+                           && setsockopt(socket,
+                                         SOL_SOCKET,
+                                         SO_NOSIGPIPE,
+                                         &enabled,
+                                         sizeof enabled)
+                                  == 0;
+#    endif
+                return prepared;
 #endif
             }
 
             SocketHandle socket_ = kInvalidSocket;
-            gnutls_certificate_credentials_t credentials_ = nullptr;
-            gnutls_session_t session_ = nullptr;
+            struct tls_config *config_ = nullptr;
+            struct tls *tls_ = nullptr;
+            int timeoutSeconds_ = 0;
+            bool peerClosed_ = false;
             bool truncated_ = false;
         };
 
@@ -798,6 +1008,79 @@ namespace Canonique::Tazelish
             return std::optional<HttpsUrl>{};
         }
     } // namespace
+
+    std::string
+    ReadSystemBundle(const std::vector<std::string> &files)
+    {
+        for (const std::string &path : files)
+        {
+            if (auto content = ReadCaFile(path);
+                content
+                && content->find(kCertificateMarker) != std::string::npos)
+            {
+                return std::move(*content);
+            }
+        }
+        return {};
+    }
+
+    std::string
+    PemOfCertificates(const std::vector<std::string> &certificates)
+    {
+        std::string pem;
+        for (const std::string &der : certificates)
+        {
+            if (der.size() > kMaximumCertificateBytes)
+            {
+                continue;
+            }
+            const auto *position
+                = reinterpret_cast<const unsigned char *>(der.data());
+            X509 *certificate
+                = d2i_X509(nullptr, &position, static_cast<long>(der.size()));
+            BIO *output = BIO_new(BIO_s_mem());
+            if (certificate != nullptr && output != nullptr
+                && PEM_write_bio_X509(output, certificate) == 1)
+            {
+                char *data = nullptr;
+                const long size = BIO_get_mem_data(output, &data);
+                if (size > 0)
+                {
+                    pem.append(data, static_cast<std::size_t>(size));
+                }
+            }
+            BIO_free(output);
+            X509_free(certificate);
+        }
+        ERR_clear_error();
+        return pem;
+    }
+
+    Result<std::string>
+    TrustRoots(std::string systemRoots,
+               const std::optional<std::string> &extraCaFile)
+    {
+        std::string roots = std::move(systemRoots);
+        if (extraCaFile)
+        {
+            const auto extra = ReadCaFile(*extraCaFile);
+            if (!extra || extra->find(kCertificateMarker) == std::string::npos)
+            {
+                return Fail(
+                    Diag::kTlsFailure,
+                    fmt::format("could not load the CA file {}", *extraCaFile));
+            }
+            roots += '\n';
+            roots += *extra;
+        }
+        if (roots.find(kCertificateMarker) == std::string::npos)
+        {
+            return Fail(Diag::kTlsFailure,
+                        "no trusted CA certificates were found in the system "
+                        "trust store");
+        }
+        return roots;
+    }
 
     std::string
     HttpsUrl::ToString() const

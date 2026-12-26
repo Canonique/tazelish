@@ -1,0 +1,365 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# LibreSSL Portable as three static libraries, following its CMakeLists.txt. What CMake finds by probing the system is
+# written down here per platform. No assembly: every platform builds the same C code.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["COPYING"])
+
+[config_setting(
+    name = "%s_%s" % (os, cpu),
+    constraint_values = [
+        "@platforms//os:" + os,
+        "@platforms//cpu:" + cpu,
+    ],
+) for os, cpu in [
+    ("linux", "x86_64"),
+    ("linux", "aarch64"),
+    ("macos", "x86_64"),
+    ("macos", "aarch64"),
+    ("windows", "x86_64"),
+]]
+
+# Their warnings are not ours to fix. Hidden visibility keeps these symbols out of the program's dynamic symbol table:
+# a shared library of the system, libarchive for one, may load OpenSSL, which has functions of the same names.
+# -UNDEBUG because LibreSSL keeps its assertions in release builds.
+_COPTS = select({
+    "@platforms//os:windows": ["/w"],
+    "//conditions:default": [
+        "-w",
+        "-fvisibility=hidden",
+        "-fno-strict-aliasing",
+        "-fno-strict-overflow",
+        "-fstack-protector-strong",
+        "-UNDEBUG",
+    ],
+})
+
+_WINDOWS_DEFINES = [
+    "_CRT_SECURE_NO_WARNINGS",
+    "_CRT_DEPRECATED_NO_WARNINGS",
+    "_REENTRANT",
+    "_POSIX_THREAD_SAFE_FUNCTIONS",
+    "NO_SYSLOG",
+    "WIN32_LEAN_AND_MEAN",
+    "_WIN32_WINNT=0x0600",
+    "HAVE_LITTLE_ENDIAN",
+    "HAVE_STRNLEN",
+]
+
+# Linux: what glibc 2.28 and musl both have. Newer functions, such as strlcpy and arc4random, come from LibreSSL.
+_LINUX_DEFINES = [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_POSIX_SOURCE",
+    "_GNU_SOURCE",
+    "HAVE_ASPRINTF",
+    "HAVE_CLOCK_GETTIME",
+    "HAVE_ENDIAN_H",
+    "HAVE_ERR_H",
+    "HAVE_EXPLICIT_BZERO",
+    "HAVE_FTRUNCATE",
+    "HAVE_GETAUXVAL",
+    "HAVE_GETDELIM",
+    "HAVE_GETENTROPY",
+    "HAVE_GETLINE",
+    "HAVE_GETOPT",
+    "HAVE_GETPAGESIZE",
+    "HAVE_MEMMEM",
+    "HAVE_NETINET_IP_H",
+    "HAVE_REALLOCARRAY",
+    "HAVE_RESOLV_H",
+    "HAVE_STRCASECMP",
+    "HAVE_STRNDUP",
+    "HAVE_STRNLEN",
+    "HAVE_STRSEP",
+    "HAVE_SYSLOG",
+    "HAVE_VSYSLOG",
+]
+
+# macOS 15, the oldest that .bazelrc builds for.
+_MACOS_DEFINES = [
+    "HAVE_ARC4RANDOM_BUF",
+    "HAVE_ARC4RANDOM_UNIFORM",
+    "HAVE_ASPRINTF",
+    "HAVE_CLOCK_GETTIME",
+    "HAVE_ERR_H",
+    "HAVE_FTRUNCATE",
+    "HAVE_GETDELIM",
+    "HAVE_GETENTROPY",
+    "HAVE_GETLINE",
+    "HAVE_GETOPT",
+    "HAVE_GETPAGESIZE",
+    "HAVE_GETPROGNAME",
+    "HAVE_MACHINE_ENDIAN_H",
+    "HAVE_MEMMEM",
+    "HAVE_NETINET_IP_H",
+    "HAVE_RESOLV_H",
+    "HAVE_STRCASECMP",
+    "HAVE_STRLCAT",
+    "HAVE_STRLCPY",
+    "HAVE_STRNDUP",
+    "HAVE_STRNLEN",
+    "HAVE_STRSEP",
+    "HAVE_SYSLOG",
+    "HAVE_TIMINGSAFE_BCMP",
+    "HAVE_VSYSLOG",
+]
+
+_DEFINES = [
+    "LIBRESSL_INTERNAL",
+    "OPENSSL_NO_ASM",
+    "OPENSSL_NO_HW_PADLOCK",
+    "__BEGIN_HIDDEN_DECLS=",
+    "__END_HIDDEN_DECLS=",
+] + select({
+    "@platforms//os:linux": _LINUX_DEFINES,
+    "@platforms//os:macos": _MACOS_DEFINES,
+    "@platforms//os:windows": _WINDOWS_DEFINES,
+})
+
+_ARCH_INCLUDES = select({
+    ":linux_x86_64": ["crypto/arch/amd64", "crypto/bn/arch/amd64"],
+    ":macos_x86_64": ["crypto/arch/amd64", "crypto/bn/arch/amd64"],
+    ":windows_x86_64": ["crypto/arch/amd64", "crypto/bn/arch/amd64"],
+    ":linux_aarch64": ["crypto/arch/aarch64", "crypto/bn/arch/aarch64"],
+    ":macos_aarch64": ["crypto/arch/aarch64", "crypto/bn/arch/aarch64"],
+})
+
+_CRYPTO_DIRECTORIES = [
+    "aes",
+    "asn1",
+    "bf",
+    "bio",
+    "bn",
+    "buffer",
+    "bytestring",
+    "camellia",
+    "cast",
+    "chacha",
+    "cmac",
+    "cms",
+    "conf",
+    "ct",
+    "curve25519",
+    "des",
+    "dh",
+    "dsa",
+    "ec",
+    "ecdh",
+    "ecdsa",
+    "engine",
+    "err",
+    "evp",
+    "hkdf",
+    "hmac",
+    "idea",
+    "kdf",
+    "lhash",
+    "md4",
+    "md5",
+    "mlkem",
+    "modes",
+    "objects",
+    "ocsp",
+    "pem",
+    "pkcs12",
+    "pkcs7",
+    "poly1305",
+    "rand",
+    "rc2",
+    "rc4",
+    "ripemd",
+    "rsa",
+    "sha",
+    "sm3",
+    "sm4",
+    "stack",
+    "ts",
+    "txt_db",
+    "ui",
+    "x509",
+]
+
+# Sources that only some platforms build, the glue of the assembly, and files that other files include.
+_CRYPTO_EXCLUDED = [
+    "crypto/crypto_lock.c",
+    "crypto/empty.c",
+    "crypto/aes/aes_amd64.c",
+    "crypto/modes/gcm128_amd64.c",
+    "crypto/sha/*_aarch64.c",
+    "crypto/sha/*_amd64.c",
+    "crypto/chacha/chacha-merged.c",
+    "crypto/poly1305/poly1305-donna.c",
+    "crypto/bio/b_posix.c",
+    "crypto/bio/b_win.c",
+    "crypto/ui/ui_openssl.c",
+    "crypto/ui/ui_openssl_win.c",
+]
+
+# The compatibility functions that no platform here has.
+_COMPAT_SRCS = [
+    "crypto/compat/freezero.c",
+    "crypto/compat/recallocarray.c",
+    "crypto/compat/strtonum.c",
+    "crypto/compat/timingsafe_memcmp.c",
+]
+
+_CRYPTO_LINUX_SRCS = [
+    "crypto/bio/b_posix.c",
+    "crypto/crypto_lock.c",
+    "crypto/ui/ui_openssl.c",
+    "crypto/compat/arc4random.c",
+    "crypto/compat/arc4random_uniform.c",
+    "crypto/compat/getprogname_linux.c",
+    "crypto/compat/strlcat.c",
+    "crypto/compat/strlcpy.c",
+    "crypto/compat/syslog_r.c",
+    "crypto/compat/timingsafe_bcmp.c",
+]
+
+_CRYPTO_MACOS_SRCS = [
+    "crypto/bio/b_posix.c",
+    "crypto/crypto_lock.c",
+    "crypto/ui/ui_openssl.c",
+    "crypto/compat/explicit_bzero.c",
+    "crypto/compat/reallocarray.c",
+    "crypto/compat/syslog_r.c",
+]
+
+_CRYPTO_WINDOWS_SRCS = [
+    "crypto/bio/b_win.c",
+    "crypto/ui/ui_openssl_win.c",
+    "crypto/compat/arc4random.c",
+    "crypto/compat/arc4random_uniform.c",
+    "crypto/compat/bsd-asprintf.c",
+    "crypto/compat/crypto_lock_win.c",
+    "crypto/compat/explicit_bzero_win.c",
+    "crypto/compat/getdelim.c",
+    "crypto/compat/getentropy_win.c",
+    "crypto/compat/getline.c",
+    "crypto/compat/getopt_long.c",
+    "crypto/compat/getpagesize.c",
+    "crypto/compat/getprogname_windows.c",
+    "crypto/compat/posix_win.c",
+    "crypto/compat/reallocarray.c",
+    "crypto/compat/strcasecmp.c",
+    "crypto/compat/strlcat.c",
+    "crypto/compat/strlcpy.c",
+    "crypto/compat/strndup.c",
+    "crypto/compat/strsep.c",
+    "crypto/compat/syslog_r.c",
+    "crypto/compat/timingsafe_bcmp.c",
+]
+
+cc_library(
+    name = "crypto",
+    srcs = glob(
+        ["crypto/*.c"] + ["crypto/%s/*.c" % directory for directory in _CRYPTO_DIRECTORIES],
+        exclude = _CRYPTO_EXCLUDED,
+    ) + glob([
+        "crypto/**/*.h",
+        "include/compat/**/*.h",
+    ]) + _COMPAT_SRCS + select({
+        "@platforms//os:linux": _CRYPTO_LINUX_SRCS,
+        "@platforms//os:macos": _CRYPTO_MACOS_SRCS,
+        "@platforms//os:windows": _CRYPTO_WINDOWS_SRCS,
+    }) + select({
+        ":linux_x86_64": ["crypto/arch/amd64/crypto_cpu_caps.c"],
+        ":macos_x86_64": ["crypto/arch/amd64/crypto_cpu_caps.c"],
+        ":windows_x86_64": ["crypto/arch/amd64/crypto_cpu_caps.c"],
+        ":linux_aarch64": ["crypto/arch/aarch64/crypto_cpu_caps_linux.c"],
+        ":macos_aarch64": ["crypto/arch/aarch64/crypto_cpu_caps_darwin.c"],
+    }),
+    hdrs = glob([
+        "include/openssl/*.h",
+        "include/tls.h",
+    ]),
+    copts = _COPTS,
+    textual_hdrs = [
+        "crypto/chacha/chacha-merged.c",
+        "crypto/poly1305/poly1305-donna.c",
+    ],
+    includes = ["include"],
+    linkopts = select({
+        "@platforms//os:linux": ["-lpthread"],
+        "@platforms//os:macos": [],
+        "@platforms//os:windows": [
+            "-DEFAULTLIB:bcrypt.lib",
+            "-DEFAULTLIB:ntdll.lib",
+            "-DEFAULTLIB:ws2_32.lib",
+        ],
+    }),
+    local_defines = _DEFINES + [
+        "LIBRESSL_CRYPTO_INTERNAL",
+    ] + select({
+        "@platforms//os:windows": ["OPENSSLDIR=\\\"C:/Windows/libressl/ssl\\\""],
+        "//conditions:default": ["OPENSSLDIR=\\\"/etc/ssl\\\""],
+    }),
+    # The order matters: hidden/ and compat/ wrap headers of the same names.
+    local_includes = [
+        "include/compat",
+        "crypto",
+        "crypto/hidden",
+    ] + ["crypto/" + directory for directory in _CRYPTO_DIRECTORIES] + _ARCH_INCLUDES,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "ssl",
+    # The bytestring functions come from libcrypto, as in a static CMake build.
+    srcs = glob(
+        ["ssl/*.c"],
+        exclude = [
+            "ssl/bs_*.c",
+            "ssl/empty.c",
+        ],
+    ) + glob([
+        "ssl/**/*.h",
+        "include/pqueue.h",
+        "crypto/**/*.h",
+        "include/compat/**/*.h",
+    ]),
+    copts = _COPTS,
+    local_defines = _DEFINES,
+    local_includes = [
+        "include/compat",
+        "ssl",
+        "ssl/hidden",
+        "crypto",
+        "crypto/bio",
+    ] + _ARCH_INCLUDES,
+    visibility = ["//visibility:public"],
+    deps = [":crypto"],
+)
+
+cc_library(
+    name = "tls",
+    srcs = glob(
+        ["tls/*.c"],
+        exclude = ["tls/empty.c"],
+    ) + glob([
+        "tls/*.h",
+        "include/compat/**/*.h",
+    ]) + select({
+        "@platforms//os:windows": [
+            "tls/compat/pread.c",
+            "tls/compat/pwrite.c",
+        ],
+        "//conditions:default": [],
+    }),
+    copts = _COPTS,
+    # No default CA file: a caller that names no roots gets an error, not a file it did not ask for.
+    local_defines = _DEFINES + ["TLS_DEFAULT_CA_FILE=\\\"\\\""],
+    local_includes = [
+        "include/compat",
+        "tls",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":crypto",
+        ":ssl",
+    ],
+)

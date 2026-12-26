@@ -64,13 +64,15 @@ def tazelish_headers():
         visibility = ["//Sources/%s:__pkg__" % _component()],
     )
 
-def tazelish_library(srcs, deps = [], name = None, copts = TAZELISH_COPTS):
+def tazelish_library(srcs, deps = [], name = None, copts = TAZELISH_COPTS, implementation_deps = [], linkopts = []):
     """The library of a component; everything outside the component depends on this target."""
     cc_library(
         name = name or _component(),
         srcs = srcs,
         copts = copts,
         deps = ["//Headers/Canonique/%s:headers" % _component()] + deps,
+        implementation_deps = implementation_deps,
+        linkopts = linkopts,
         visibility = [
             "//Applications:__subpackages__",
             "//Sources:__subpackages__",
@@ -86,5 +88,7 @@ def tazelish_test(name, srcs, deps = [], size = "small", data = [], env = {}):
         copts = TAZELISH_TEST_COPTS,
         data = data,
         env = env,
+        # As the program is linked. LibreSSL hides its symbols, which shared objects could not reach.
+        linkstatic = True,
         deps = deps + ["@catch3//:catch3_main"],
     )

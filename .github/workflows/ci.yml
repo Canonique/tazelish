@@ -21,9 +21,6 @@ jobs:
     name: Test (${{ matrix.name }})
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # Ubuntu builds GnuTLS without leancrypto, so it has no ML-DSA, and Tazelish verifies nothing with it. Arch has it.
-    # Release builds bring a GnuTLS of their own; until those exist this is the system the tests run on.
-    container: archlinux:base-devel-20261220.0.641360@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
     strategy:
       fail-fast: false
       matrix:
@@ -35,21 +32,69 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the compiler and the libraries of the system
+      # The runner has Bazelisk and clang. LibreSSL and mldsa-native are built from pinned sources.
+      - name: Install the libraries of the system
         run: |
-          pacman -Syu --noconfirm --needed bazelisk clang git gnutls jdk-openjdk libarchive python unzip xz zip
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libarchive-dev liblzma-dev
           clang --version
-          pkg-config --modversion gnutls libarchive liblzma
 
+      # As the user of the runner, who is not root: the tests check what a user without rights may do.
       - name: Build and test
         env:
           FLAGS: ${{ matrix.flags }}
         run: |
-          # A user of its own: the tests check what a user without rights may do, and some checks do not hold for root.
-          useradd --create-home tester
-          chown -R tester .
           # shellcheck disable=SC2086 # no flag, or one
-          runuser -u tester -- env HOME=/home/tester bazelisk test $FLAGS //Applications/... //Sources/... //Tests/...
+          bazelisk test $FLAGS //Applications/... //Sources/... //Tests/...
+
+  portability:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # Not yet known to work: libarchive and liblzma still come from the build host (third_party/system), which has no
+    # answer for Windows, and parts of the test support are POSIX. This goes when both are green.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26 }
+          - { os: windows-2025 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Homebrew is outside what Xcode's toolchain may include from. Bazel's plain Unix toolchain takes its paths.
+      - name: Install the libraries and point Bazel at them
+        if: runner.os == 'macOS'
+        run: |
+          brew install libarchive xz
+          archive=$(brew --prefix libarchive)
+          xz=$(brew --prefix xz)
+          {
+            echo "common --repo_env=BAZEL_USE_CPP_ONLY_TOOLCHAIN=1"
+            echo "common --repo_env=BAZEL_CXXOPTS=-std=c++17:-isystem$archive/include:-isystem$xz/include"
+            echo "common --repo_env=BAZEL_LINKOPTS=-L$archive/lib:-L$xz/lib"
+          } >> "$HOME/.bazelrc"
+
+      # The paths of LibreSSL's objects would pass the 260 characters of Windows under the default output root.
+      - name: Shorten Bazel's output paths
+        if: runner.os == 'Windows'
+        run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value "startup --output_user_root=C:/b"
+
+      # First, and apart from the whole program: what needs none of the libraries of the system.
+      - name: Build LibreSSL, mldsa-native and the code on them
+        run: bazelisk build "@libressl//:tls" "@mldsa_native//:mldsa87_verify" "//Sources/Crypto" "//Sources/Http"
+
+      - name: Check ML-DSA-87 against NIST's vectors
+        run: bazelisk test "//Tests/Crypto:MlDsaVectorTests"
+
+      - name: Build the program
+        run: bazelisk build "//Applications/Tazelish:tazelish"
+
+      - name: Test
+        run: bazelisk test "//Applications/..." "//Sources/..." "//Tests/..."
 
   format:
     name: Format

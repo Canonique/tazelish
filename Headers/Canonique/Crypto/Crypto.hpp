@@ -74,7 +74,7 @@ namespace Canonique::Tazelish
         Status
         Update(const void *data, std::size_t size);
         /// Finishes and returns the lowercase hexadecimal digest.
-        std::string
+        Result<std::string>
         FinishHex();
 
     private:

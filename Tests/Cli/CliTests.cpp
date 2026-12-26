@@ -277,10 +277,11 @@ TEST_CASE("the licenses of Tazelish and its libraries are embedded", "[cli]")
         const std::string text = Tazelish::RenderLicenses(format);
         CHECK(text.find("Copyright (c) 2026 Canonique") != std::string::npos);
         for (const std::string name : { "fmt",
-                                        "GnuTLS",
                                         "indicators",
                                         "libarchive",
                                         "liblzma",
+                                        "LibreSSL",
+                                        "mldsa-native",
                                         "semver",
                                         "tabulate",
                                         "tl::expected",
@@ -288,6 +289,14 @@ TEST_CASE("the licenses of Tazelish and its libraries are embedded", "[cli]")
         {
             INFO(name);
             CHECK(text.find(name) != std::string::npos);
+        }
+        // What the licenses of LibreSSL require to be passed on.
+        for (const std::string line : { "developed by the OpenSSL Project",
+                                        "written by Eric Young",
+                                        "written by Tim" })
+        {
+            INFO(line);
+            CHECK(text.find(line) != std::string::npos);
         }
     }
 }

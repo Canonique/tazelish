@@ -6,12 +6,23 @@ load("//Build:defs.bzl", "tazelish_library")
 tazelish_library(
     srcs = [
         "Http.cpp",
+    ] + select({
+        "@platforms//os:windows": ["WindowsRoots.cpp"],
+        "//conditions:default": [],
+    }),
+    implementation_deps = [
+        "@libressl//:crypto",
+        "@libressl//:tls",
     ],
+    # CryptoAPI, for the roots of the system.
+    linkopts = select({
+        "@platforms//os:windows": ["-DEFAULTLIB:crypt32.lib"],
+        "//conditions:default": [],
+    }),
     deps = [
         "//Sources/Error",
         "//Sources/Platform",
         "//Sources/Text",
-        "//third_party/system:gnutls",
         "@fmt",
     ],
 )

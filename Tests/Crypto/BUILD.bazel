@@ -3,11 +3,51 @@
 
 load("//Build:defs.bzl", "tazelish_test")
 
+genrule(
+    name = "signature_fixture",
+    testonly = True,
+    srcs = [
+        "//Tests/Fixtures:signatures/message.json",
+        "//Tests/Fixtures:signatures/message.sig",
+    ],
+    outs = ["SignatureFixture.cpp"],
+    cmd = "$(execpath //Build:embed) $@ kSignatureFixture " +
+          "message=$(execpath //Tests/Fixtures:signatures/message.json) " +
+          "signature=$(execpath //Tests/Fixtures:signatures/message.sig)",
+    tools = ["//Build:embed"],
+)
+
+genrule(
+    name = "acvp_vectors",
+    testonly = True,
+    srcs = ["//Tests/Fixtures:acvp/mldsa87-sigver.txt"],
+    outs = ["AcvpVectors.cpp"],
+    cmd = "$(execpath //Build:embed) $@ kAcvpVectors $<",
+    tools = ["//Build:embed"],
+)
+
 tazelish_test(
     name = "CryptoTests",
-    srcs = ["CryptoTests.cpp"],
+    srcs = [
+        "CryptoTests.cpp",
+        ":signature_fixture",
+    ],
     deps = [
         "//Sources/Crypto",
+        "//Sources/Embed",
         "//Tests/Support",
+    ],
+)
+
+# Apart from CryptoTests: it calls the verify-only build of mldsa-native directly, to pass a context string.
+tazelish_test(
+    name = "MlDsaVectorTests",
+    srcs = [
+        "MlDsaVectorTests.cpp",
+        ":acvp_vectors",
+    ],
+    deps = [
+        "//Sources/Embed",
+        "@mldsa_native//:mldsa87_verify",
     ],
 )

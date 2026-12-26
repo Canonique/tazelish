@@ -8,3 +8,13 @@ filegroup(
     srcs = glob(["keys/*"]),
     visibility = ["//Tests:__subpackages__"],
 )
+
+# Published vectors of NIST, and a signature the code before LibreSSL made with the primary test key.
+exports_files(
+    [
+        "acvp/mldsa87-sigver.txt",
+        "signatures/message.json",
+        "signatures/message.sig",
+    ],
+    visibility = ["//Tests:__subpackages__"],
+)

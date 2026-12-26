@@ -24,3 +24,5 @@ build:asan --copt=-fsanitize=address,undefined --linkopt=-fsanitize=address,unde
 build:asan --copt=-fno-sanitize-recover=all --copt=-fno-omit-frame-pointer --copt=-g
 
 test --test_output=errors
+# LibreSSL calls typed functions through generic function pointers, which this one check of UBSan counts as undefined.
+build:asan --per_file_copt=external/.*libressl/.*@-fno-sanitize=function

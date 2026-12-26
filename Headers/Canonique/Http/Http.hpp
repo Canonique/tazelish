@@ -56,7 +56,7 @@ namespace Canonique::Tazelish
         ProgressCallback progress;
     };
 
-    /// HTTP/1.1 GET over TLS 1.2 or 1.3 with GnuTLS, verifying the server
+    /// HTTP/1.1 GET over TLS 1.2 or 1.3 with libtls, verifying the server
     /// certificate against the system trust store and the host name. Never
     /// bypasses verification. Stops with E2009 when cancellation is requested.
     Status
@@ -71,6 +71,25 @@ namespace Canonique::Tazelish
     HttpDownload(std::string_view url,
                  const fs::path &destination,
                  const HttpOptions &options);
+
+    /// The PEM of the first of `files` that can be read and holds a
+    /// certificate; empty when none does.
+    std::string
+    ReadSystemBundle(const std::vector<std::string> &files);
+    /// The PEM of those certificates, each in DER, that LibreSSL can parse.
+    std::string
+    PemOfCertificates(const std::vector<std::string> &certificates);
+    /// What a connection trusts: the system's roots and, if given, the CA file.
+    /// E2004 when that file holds no certificate or nothing is left to trust.
+    Result<std::string>
+    TrustRoots(std::string systemRoots,
+               const std::optional<std::string> &extraCaFile);
+#if defined(_WIN32)
+    /// The certificates of the Windows ROOT store that may vouch for a TLS
+    /// server, in DER.
+    std::vector<std::string>
+    WindowsRootCertificates();
+#endif
 
     /// Incremental decoder for `Transfer-Encoding: chunked` (exposed for
     /// tests).

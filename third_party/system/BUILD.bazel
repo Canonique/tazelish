@@ -3,18 +3,13 @@
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
-# GnuTLS, libarchive and liblzma come from the build host: the headers from the default
+# libarchive and liblzma come from the build host: the headers from the default
 # include path and the libraries from the default library path. Release builds against the glibc 2.28 sysroot and
 # the static musl builds replace these with pinned source builds.
 package(default_visibility = ["//visibility:public"])
 
 # The license notices `tazelish license` prints for the libraries below, unchanged from their projects.
 exports_files(glob(["licenses/*"]))
-
-cc_library(
-    name = "gnutls",
-    linkopts = ["-lgnutls"],
-)
 
 cc_library(
     name = "libarchive",

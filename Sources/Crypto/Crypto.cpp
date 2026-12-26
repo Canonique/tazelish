@@ -4,113 +4,71 @@
 #include <cstring>
 #include <fmt/format.h>
 #include <fstream>
-#include <gnutls/abstract.h>
-#include <gnutls/crypto.h>
-#include <gnutls/gnutls.h>
+#include <openssl/curve25519.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
 
 #include "Canonique/Crypto/Crypto.hpp"
 #include "Canonique/Text/Text.hpp"
+#include "mldsa_native.h"
 
 namespace Canonique::Tazelish
 {
     namespace
     {
-        gnutls_datum_t
-        Datum(const void *data, std::size_t size)
+        static_assert(kEd25519SignatureSize == ED25519_SIGNATURE_LENGTH);
+        static_assert(sizeof(TrustAnchor::ed25519)
+                      == ED25519_PUBLIC_KEY_LENGTH);
+        static_assert(kMlDsa87SignatureSize == MLDSA87_BYTES);
+        static_assert(sizeof(TrustAnchor::mldsa87) == MLDSA87_PUBLICKEYBYTES);
+
+        const unsigned char *
+        Bytes(std::string_view text)
         {
-            return gnutls_datum_t{ static_cast<unsigned char *>(
-                                       const_cast<void *>(data)),
-                                   static_cast<unsigned int>(size) };
+            return reinterpret_cast<const unsigned char *>(text.data());
         }
 
-        /// The DER of a SubjectPublicKeyInfo of ML-DSA-87 (RFC 9881,
-        /// 2.16.840.1.101.3.4.3.19) up to the 2592 bytes of the raw key.
-        constexpr std::string_view kMlDsa87KeyInfoPrefix{
-            "\x30\x82\x0a\x32\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04"
-            "\x03\x13\x03\x82\x0a\x21\x00",
-            22
-        };
-
-        struct PublicKey
-        {
-            gnutls_pubkey_t key = nullptr;
-            PublicKey()
-            {
-                gnutls_pubkey_init(&key);
-            }
-            ~PublicKey()
-            {
-                if (key != nullptr)
-                {
-                    gnutls_pubkey_deinit(key);
-                }
-            }
-            PublicKey(const PublicKey &) = delete;
-            PublicKey &
-            operator=(const PublicKey &) = delete;
-        };
-
-        /// Verifies one signature; returns true only on a definite success.
-        Result<bool>
+        /// True only on a definite success.
+        bool
         VerifyEd25519(std::string_view message,
                       std::string_view signature,
                       const std::array<unsigned char, 32> &publicKey)
         {
-            PublicKey key;
-            const gnutls_datum_t x = Datum(publicKey.data(), publicKey.size());
-            int result = gnutls_pubkey_import_ecc_raw(key.key,
-                                                      GNUTLS_ECC_CURVE_ED25519,
-                                                      &x,
-                                                      nullptr);
-            if (result < 0)
-            {
-                return Fail(Diag::kCryptoFailure,
-                            fmt::format("could not import the Ed25519 key: {}",
-                                        gnutls_strerror(result)));
-            }
-            const gnutls_datum_t data = Datum(message.data(), message.size());
-            const gnutls_datum_t sig
-                = Datum(signature.data(), signature.size());
-            result = gnutls_pubkey_verify_data2(key.key,
-                                                GNUTLS_SIGN_EDDSA_ED25519,
-                                                0,
-                                                &data,
-                                                &sig);
-            return result >= 0;
+            return signature.size() == kEd25519SignatureSize
+                   && ED25519_verify(Bytes(message),
+                                     message.size(),
+                                     Bytes(signature),
+                                     publicKey.data())
+                          == 1;
         }
 
-        Result<bool>
+        /// Pure ML-DSA-87 (FIPS 204) with an empty context string. True only
+        /// on a definite success.
+        bool
         VerifyMlDsa87(std::string_view message,
                       std::string_view signature,
                       const std::array<unsigned char, 2592> &publicKey)
         {
-            // gnutls_pubkey_import_mldsa_raw is newer than the GnuTLS of
-            // Ubuntu 26.04 (3.8.12), so the raw key goes in as what every
-            // version with ML-DSA reads.
-            std::string info(kMlDsa87KeyInfoPrefix);
-            info.append(publicKey.begin(), publicKey.end());
-            PublicKey key;
-            const gnutls_datum_t der = Datum(info.data(), info.size());
-            int result
-                = gnutls_pubkey_import(key.key, &der, GNUTLS_X509_FMT_DER);
-            if (result < 0)
-            {
-                return Fail(
-                    Diag::kCryptoFailure,
-                    fmt::format("could not import the ML-DSA-87 key: {}",
-                                gnutls_strerror(result)));
-            }
-            const gnutls_datum_t data = Datum(message.data(), message.size());
-            const gnutls_datum_t sig
-                = Datum(signature.data(), signature.size());
-            // Pure ML-DSA (FIPS 204) with an empty context string, GnuTLS's
-            // default for GNUTLS_SIGN_MLDSA87.
-            result = gnutls_pubkey_verify_data2(key.key,
-                                                GNUTLS_SIGN_MLDSA87,
-                                                0,
-                                                &data,
-                                                &sig);
-            return result >= 0;
+            return signature.size() == kMlDsa87SignatureSize
+                   && PQCP_MLDSA_NATIVE_MLDSA87_verify(Bytes(signature),
+                                                       Bytes(message),
+                                                       message.size(),
+                                                       nullptr,
+                                                       0,
+                                                       publicKey.data())
+                          == 0;
+        }
+
+        Error
+        HashFailure(std::string_view what)
+        {
+            const char *reason = ERR_reason_error_string(ERR_get_error());
+            return Error{ Diag::kCryptoFailure,
+                          fmt::format("{}: {}",
+                                      what,
+                                      reason != nullptr ? reason
+                                                        : "unknown error"),
+                          {} };
         }
     } // namespace
 
@@ -130,28 +88,20 @@ namespace Canonique::Tazelish
         }
         // Check both signatures before deciding, so that neither result can
         // short-circuit the other.
-        const auto ed25519
+        const bool ed25519
             = VerifyEd25519(message,
                             signature.substr(0, kEd25519SignatureSize),
                             anchor.ed25519);
-        const auto mldsa87
+        const bool mldsa87
             = VerifyMlDsa87(message,
                             signature.substr(kEd25519SignatureSize),
                             anchor.mldsa87);
         if (!ed25519)
         {
-            return Fail(ed25519.error());
-        }
-        if (!mldsa87)
-        {
-            return Fail(mldsa87.error());
-        }
-        if (!*ed25519)
-        {
             return Fail(Diag::kEd25519Invalid,
                         "the Ed25519 signature is invalid");
         }
-        if (!*mldsa87)
+        if (!mldsa87)
         {
             return Fail(Diag::kMlDsa87Invalid,
                         "the ML-DSA-87 signature is invalid");
@@ -194,16 +144,16 @@ namespace Canonique::Tazelish
     Result<Sha256>
     Sha256::Create()
     {
-        gnutls_hash_hd_t handle = nullptr;
-        const int result = gnutls_hash_init(&handle, GNUTLS_DIG_SHA256);
-        if (result < 0)
-        {
-            return Fail(Diag::kCryptoFailure,
-                        fmt::format("could not start SHA-256: {}",
-                                    gnutls_strerror(result)));
-        }
         Sha256 hash;
-        hash.state_ = handle;
+        hash.state_ = EVP_MD_CTX_new();
+        if (hash.state_ == nullptr
+            || EVP_DigestInit_ex(static_cast<EVP_MD_CTX *>(hash.state_),
+                                 EVP_sha256(),
+                                 nullptr)
+                   != 1)
+        {
+            return Fail(HashFailure("could not start SHA-256"));
+        }
         return hash;
     }
 
@@ -218,11 +168,7 @@ namespace Canonique::Tazelish
     {
         if (this != &other)
         {
-            if (state_ != nullptr)
-            {
-                gnutls_hash_deinit(static_cast<gnutls_hash_hd_t>(state_),
-                                   nullptr);
-            }
+            EVP_MD_CTX_free(static_cast<EVP_MD_CTX *>(state_));
             state_ = other.state_;
             other.state_ = nullptr;
         }
@@ -231,32 +177,32 @@ namespace Canonique::Tazelish
 
     Sha256::~Sha256()
     {
-        if (state_ != nullptr)
-        {
-            gnutls_hash_deinit(static_cast<gnutls_hash_hd_t>(state_), nullptr);
-        }
+        EVP_MD_CTX_free(static_cast<EVP_MD_CTX *>(state_));
     }
 
     Status
     Sha256::Update(const void *data, std::size_t size)
     {
-        const int result
-            = gnutls_hash(static_cast<gnutls_hash_hd_t>(state_), data, size);
-        if (result < 0)
+        if (EVP_DigestUpdate(static_cast<EVP_MD_CTX *>(state_), data, size)
+            != 1)
         {
-            return Fail(
-                Diag::kCryptoFailure,
-                fmt::format("SHA-256 failed: {}", gnutls_strerror(result)));
+            return Fail(HashFailure("SHA-256 failed"));
         }
         return {};
     }
 
-    std::string
+    Result<std::string>
     Sha256::FinishHex()
     {
-        unsigned char digest[32];
-        gnutls_hash_output(static_cast<gnutls_hash_hd_t>(state_), digest);
-        return HexEncode(digest, sizeof digest);
+        unsigned char digest[EVP_MAX_MD_SIZE];
+        unsigned int size = 0;
+        if (EVP_DigestFinal_ex(static_cast<EVP_MD_CTX *>(state_), digest, &size)
+                != 1
+            || size != 32)
+        {
+            return Fail(HashFailure("SHA-256 failed"));
+        }
+        return HexEncode(digest, size);
     }
 
     Result<std::string>
@@ -308,7 +254,12 @@ namespace Canonique::Tazelish
             return Fail(Diag::kFilesystemError,
                         fmt::format("could not read {}", path.string()));
         }
-        digest.sha256 = hash->FinishHex();
+        auto hex = hash->FinishHex();
+        if (!hex)
+        {
+            return Fail(hex.error());
+        }
+        digest.sha256 = *hex;
         return digest;
     }
 

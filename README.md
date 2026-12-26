@@ -20,7 +20,9 @@ SHA-256 ([Security](docs/security.md)).
 
 ## Building
 
-Bazel and clang, with GnuTLS (with ML-DSA), libarchive and liblzma of the system:
+Bazel and clang, with libarchive and liblzma of the system. [LibreSSL](https://www.libressl.org/) (TLS, Ed25519,
+SHA-256) and [mldsa-native](https://github.com/pq-code-package/mldsa-native) (ML-DSA-87 verification) are built from
+pinned sources and linked into the program:
 
 ```text
 bazel build //Applications/Tazelish:tazelish
@@ -37,3 +39,8 @@ not in an issue. The private keys in `Tests/Fixtures/keys` are test keys and pro
 ## License
 
 Tazelish is licensed under the [MIT License](LICENSE.txt), with the [Canonique Patent Grant](PATENTS.md).
+`tazelish license` prints the licenses of the libraries in the program.
+
+This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit
+(http://www.openssl.org/). This product includes cryptographic software written by Eric Young (eay@cryptsoft.com).
+This product includes software written by Tim Hudson (tjh@cryptsoft.com).
