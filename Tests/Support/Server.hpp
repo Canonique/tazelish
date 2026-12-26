@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -16,7 +17,8 @@
 #include "Canonique/Platform/Platform.hpp"
 #include "Tests/Support/Files.hpp"
 
-struct gnutls_certificate_credentials_st;
+struct tls;
+struct tls_config;
 
 namespace Canonique::Tazelish::Testing
 {
@@ -44,9 +46,15 @@ namespace Canonique::Tazelish::Testing
 
     struct ServerOptions
     {
-        /// The DNS name of the certificate.
+        /// The DNS name, or IPv4 address, of the certificate.
         std::string certificateName = "localhost";
         bool expiredCertificate = false;
+        /// The versions the server offers, TLS_PROTOCOL_* of libtls; 0 for 1.2
+        /// and 1.3.
+        unsigned protocols = 0;
+        /// Instead of a TLS handshake, these bytes answer the client's first
+        /// ones, and the connection stays open until the client leaves.
+        std::optional<std::string> rawHandshake;
     };
 
     /// An HTTPS server on the loopback interface with its own certificate
@@ -84,6 +92,10 @@ namespace Canonique::Tazelish::Testing
         /// The paths requested so far, without the leading slash.
         std::vector<std::string>
         Requests();
+        /// What the client sent back to ServerOptions::rawHandshake; waits for
+        /// the client to leave.
+        std::string
+        AnswerToRawHandshake(int seconds);
         /// Blocks until a stalling reply has been sent. False after the
         /// timeout.
         bool
@@ -94,10 +106,14 @@ namespace Canonique::Tazelish::Testing
         Accept();
         void
         Serve(int socket);
+        void
+        AnswerRaw(int socket, const std::string &hello);
 
         Handler handler_;
         TempDirectory directory_;
-        gnutls_certificate_credentials_st *credentials_ = nullptr;
+        std::optional<std::string> rawHandshake_;
+        struct tls_config *config_ = nullptr;
+        struct tls *context_ = nullptr;
         int listener_ = -1;
         unsigned port_ = 0;
         std::atomic<bool> stopping_{ false };
@@ -105,6 +121,8 @@ namespace Canonique::Tazelish::Testing
         std::condition_variable stalledCondition_;
         bool stalled_ = false;
         std::vector<std::string> requests_;
+        std::optional<std::string> answer_;
+        std::condition_variable answeredCondition_;
         std::thread acceptor_;
         std::vector<std::thread> connections_;
     };

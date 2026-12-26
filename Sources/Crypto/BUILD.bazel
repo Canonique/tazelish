@@ -7,11 +7,15 @@ tazelish_library(
     srcs = [
         "Crypto.cpp",
     ],
+    # Not passed on: the tests link a second build of mldsa-native, one that signs, with other settings.
+    implementation_deps = [
+        "@libressl//:crypto",
+        "@mldsa_native//:mldsa87_verify",
+    ],
     deps = [
         "//Sources/Error",
         "//Sources/Platform",
         "//Sources/Text",
-        "//third_party/system:gnutls",
         "@fmt",
     ],
 )

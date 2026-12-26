@@ -8,6 +8,9 @@ tazelish_test(
     srcs = ["HttpTests.cpp"],
     deps = [
         "//Sources/Http",
+        "//Sources/Platform",
         "//Tests/Support",
+        "@libressl//:crypto",
+        "@libressl//:tls",
     ],
 )

@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# mldsa-native, ML-DSA-87 only, portable C (no native backend), as one translation unit.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE"])
+
+_HDRS = [
+    "mldsa/mldsa_native.h",
+    "mldsa/mldsa_native_config.h",
+]
+
+# The unit includes these; the native backends stay out.
+_TEXTUAL_HDRS = glob(
+    ["mldsa/src/**"],
+    exclude = [
+        "mldsa/src/native/**",
+        "mldsa/src/fips202/native/**",
+    ],
+)
+
+_COPTS = select({
+    "@platforms//os:windows": ["/w"],
+    "//conditions:default": [
+        "-w",
+        "-fvisibility=hidden",
+    ],
+})
+
+# What production links: verification, and no code that could make a key or a signature.
+cc_library(
+    name = "mldsa87_verify",
+    srcs = ["mldsa/mldsa_native.c"],
+    hdrs = _HDRS,
+    copts = _COPTS,
+    defines = [
+        "MLD_CONFIG_PARAMETER_SET=87",
+        "MLD_CONFIG_NO_KEYPAIR_API",
+        "MLD_CONFIG_NO_SIGN_API",
+    ],
+    includes = ["mldsa"],
+    textual_hdrs = _TEXTUAL_HDRS,
+    visibility = ["//visibility:public"],
+)
+
+# Tests only, and Bazel holds that: signing with the test keys. Its own symbol names, because tests link both.
+cc_library(
+    name = "mldsa87_sign",
+    testonly = True,
+    srcs = ["mldsa/mldsa_native.c"],
+    hdrs = _HDRS,
+    copts = _COPTS,
+    defines = [
+        "MLD_CONFIG_PARAMETER_SET=87",
+        "MLD_CONFIG_NAMESPACE_PREFIX=tazelish_test_mldsa87",
+        "MLD_CONFIG_NO_KEYPAIR_API",
+        "MLD_CONFIG_NO_RANDOMIZED_API",
+        "MLD_CONFIG_NO_VERIFY_API",
+    ],
+    includes = ["mldsa"],
+    textual_hdrs = _TEXTUAL_HDRS,
+    visibility = ["//visibility:public"],
+)

@@ -1,12 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
 // SPDX-License-Identifier: MIT
 
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
 #include <map>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 #include <string>
+#include <thread>
+#include <tls.h>
 #include <utility>
 #include <vector>
 
 #include "Canonique/Http/Http.hpp"
+#include "Canonique/Platform/Platform.hpp"
 #include "Tests/Support/Expect.hpp"
 #include "Tests/Support/Files.hpp"
 #include "Tests/Support/Server.hpp"
@@ -364,4 +372,197 @@ TEST_CASE("the chunked decoder accepts data split anywhere", "[http]")
     }
     REQUIRE_FAILS(trailers.Feed(endless.data(), endless.size(), discard),
                   Diag::kMalformedHttp);
+}
+
+TEST_CASE("TLS 1.2 and TLS 1.3 servers are both served", "[http][tls]")
+{
+    for (const unsigned version :
+         { unsigned{ TLS_PROTOCOL_TLSv1_2 }, unsigned{ TLS_PROTOCOL_TLSv1_3 } })
+    {
+        INFO(version);
+        ServerOptions only;
+        only.protocols = version;
+        Site site(only);
+        site.replies["file"] = Respond("hello");
+        site.replies["cut"] = Raw("HTTP/1.1 200 OK\r\n\r\nhello", false);
+        site.replies["whole"] = Raw("HTTP/1.1 200 OK\r\n\r\nhello");
+        auto body = site.Get("file");
+        REQUIRE_OK(body);
+        CHECK(*body == "hello");
+        // Without a length, only close_notify says that the body is complete.
+        REQUIRE_OK(site.Get("whole"));
+        CHECK_FALSE(static_cast<bool>(site.Get("cut")));
+    }
+}
+
+TEST_CASE("a server that only speaks TLS 1.1 is refused", "[http][tls]")
+{
+    // A ServerHello of TLS 1.1. LibreSSL cannot serve that version itself.
+    std::string hello;
+    hello += std::string("\x16\x03\x02\x00\x2a", 5); // handshake record
+    hello += std::string("\x02\x00\x00\x26", 4);     // ServerHello
+    hello += std::string("\x03\x02", 2);             // TLS 1.1
+    hello += std::string(32, 'r');                   // random
+    hello += std::string("\x00", 1);                 // no session id
+    hello += std::string("\xc0\x09\x00", 3);         // cipher, no compression
+
+    ServerOptions old;
+    old.rawHandshake = hello;
+    Site site(old);
+    REQUIRE_FAILS(site.Get("file"), Diag::kTlsFailure);
+    // A fatal protocol_version alert: the version is what was refused.
+    const std::string answer = site.server.AnswerToRawHandshake(10);
+    REQUIRE(answer.size() == 7);
+    CHECK(answer[0] == '\x15');
+    CHECK(answer.substr(5) == std::string("\x02\x46", 2));
+}
+
+TEST_CASE("an address is matched against the certificate's addresses",
+          "[http][tls]")
+{
+    const auto get = [](Site &site) {
+        auto options = site.Options();
+        options.authorizedHosts = { "127.0.0.1" };
+        return Tazelish::HttpGet(
+            "https://127.0.0.1:" + std::to_string(site.server.Port()) + "/file",
+            options);
+    };
+
+    ServerOptions address;
+    address.certificateName = "127.0.0.1";
+    Site named(address);
+    named.replies["file"] = Respond("x");
+    REQUIRE_OK(get(named));
+
+    Site unnamed; // Its certificate is for "localhost".
+    unnamed.replies["file"] = Respond("x");
+    REQUIRE_FAILS(get(unnamed), Diag::kTlsFailure);
+    CHECK(unnamed.server.Requests().empty());
+}
+
+TEST_CASE("a handshake that goes nowhere ends at the timeout", "[http][tls]")
+{
+    ServerOptions silent;
+    silent.rawHandshake = "";
+    Site site(silent);
+    auto options = site.Options();
+    options.timeoutSeconds = 1;
+    REQUIRE_FAILS(Tazelish::HttpGet(site.server.Url("file"), options),
+                  Diag::kTlsFailure);
+}
+
+TEST_CASE("cancellation ends a request that is waiting", "[http]")
+{
+    Site site;
+    site.replies["slow"]
+        = Reply{ "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+                 false,
+                 true };
+    auto options = site.Options();
+    options.timeoutSeconds = 60;
+    std::thread interrupt([&site] {
+        if (site.server.WaitForStall(10))
+        {
+            Tazelish::RequestCancellation(SIGINT);
+        }
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const auto body = Tazelish::HttpGet(site.server.Url("slow"), options);
+    interrupt.join();
+    const auto took = std::chrono::steady_clock::now() - started;
+    // Nothing else may fail between here and the reset.
+    const auto before = Tazelish::HttpGet(site.server.Url("slow"), options);
+    Tazelish::RequestCancellation(0);
+
+    REQUIRE_FAILS(body, Diag::kInterrupted);
+    REQUIRE_FAILS(before, Diag::kInterrupted);
+    CHECK(took < std::chrono::seconds(30));
+}
+
+TEST_CASE("nothing is trusted unless a certificate says so", "[http][tls]")
+{
+    const TempDirectory directory;
+    WriteText(directory / "empty.pem", "");
+    WriteText(directory / "text.pem", "not a certificate");
+    const std::string absent = (directory / "absent.pem").string();
+    const std::string empty = (directory / "empty.pem").string();
+    const std::string text = (directory / "text.pem").string();
+
+    CHECK(Tazelish::ReadSystemBundle({ absent, empty, text }).empty());
+    CHECK(Tazelish::ReadSystemBundle({}).empty());
+
+    // No system roots and no CA file.
+    REQUIRE_FAILS(Tazelish::TrustRoots("", std::nullopt), Diag::kTlsFailure);
+    REQUIRE_FAILS(Tazelish::TrustRoots("garbage", std::nullopt),
+                  Diag::kTlsFailure);
+    // A CA file that gives nothing is an error even beside system roots.
+    Site site;
+    const std::string authority = site.server.CaFile();
+    for (const std::string &file : { absent, empty, text })
+    {
+        INFO(file);
+        REQUIRE_FAILS(Tazelish::TrustRoots(ReadText(authority), file),
+                      Diag::kTlsFailure);
+    }
+    REQUIRE_OK(Tazelish::TrustRoots("", authority));
+    CHECK(Tazelish::ReadSystemBundle({ absent, authority })
+          == ReadText(authority));
+}
+
+TEST_CASE("certificates from a system store become trust roots", "[http][tls]")
+{
+    // What the Windows ROOT store goes through, with this test's authority.
+    Site site;
+    site.replies["file"] = Respond("x");
+    const std::string pem = ReadText(site.server.CaFile());
+    BIO *input = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+    X509 *certificate = PEM_read_bio_X509(input, nullptr, nullptr, nullptr);
+    REQUIRE(certificate != nullptr);
+    unsigned char *encoded = nullptr;
+    const int size = i2d_X509(certificate, &encoded);
+    REQUIRE(size > 0);
+    const std::string der(reinterpret_cast<const char *>(encoded),
+                          static_cast<std::size_t>(size));
+    std::free(encoded);
+    X509_free(certificate);
+    BIO_free(input);
+
+    CHECK(Tazelish::PemOfCertificates({}).empty());
+    CHECK(Tazelish::PemOfCertificates({ "garbage", std::string(70000, '0') })
+              .empty());
+    // One that cannot be read does not take the others with it.
+    const std::string roots = Tazelish::PemOfCertificates({ "garbage", der });
+    const TempDirectory directory;
+    WriteText(directory / "roots.pem", roots);
+    auto options = site.Options();
+    options.extraCaFile = (directory / "roots.pem").string();
+    REQUIRE_OK(Tazelish::HttpGet(site.server.Url("file"), options));
+}
+
+TEST_CASE("a refused certificate is reported as such", "[http][tls]")
+{
+    const auto refusal
+        = [](Site &site, const Tazelish::HttpOptions &options) -> std::string {
+        const auto body = Tazelish::HttpGet(site.server.Url("file"), options);
+        return body ? std::string() : body.error().message;
+    };
+    const std::string prefix
+        = "the certificate of localhost could not be verified: ";
+
+    Site site;
+    auto untrusted = site.Options();
+    untrusted.extraCaFile.reset();
+    CHECK(refusal(site, untrusted).rfind(prefix, 0) == 0);
+
+    ServerOptions old;
+    old.expiredCertificate = true;
+    Site expired(old);
+    CHECK(refusal(expired, expired.Options())
+          == prefix + "certificate has expired");
+
+    ServerOptions otherName;
+    otherName.certificateName = "storage.example";
+    Site misnamed(otherName);
+    CHECK(refusal(misnamed, misnamed.Options())
+          == prefix + "name `localhost' not present in server certificate");
 }

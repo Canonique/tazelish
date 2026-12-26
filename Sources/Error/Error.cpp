@@ -347,10 +347,8 @@ namespace Canonique::Tazelish
               "Report the problem." },
             { Diag::kCryptoFailure,
               "Cryptographic library failure",
-              "GnuTLS failed to initialize or to process a key, hash or "
-              "signature.",
-              "Check the GnuTLS installation; run with `--verbose` for "
-              "details." },
+              "LibreSSL failed to initialize or to compute a hash.",
+              "Retry; report the problem if it persists." },
 
             { Diag::kArchiveFailure,
               "Archive failure",
