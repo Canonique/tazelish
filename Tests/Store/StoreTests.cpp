@@ -79,11 +79,18 @@ TEST_CASE("an installation is healthy only with a runnable tazel", "[store]")
     CHECK_FALSE(Tazelish::FindInstallation(paths, platform, Parsed("1.0.0"))
                     .has_value());
 
-    const fs::path tazel = paths.Versions() / "tazel-1.0.0-linux-x64/bin/tazel";
+    const fs::path directory = paths.Versions() / "tazel-1.0.0-linux-x64/bin";
+    const fs::path tazel
+        = directory / Tazelish::PathFromText(Tazelish::TazelExecutableName());
+    fs::create_directories(directory);
+#if !defined(_WIN32)
+    // Present but not executable; Windows has no such state.
     WriteText(tazel, "#!/bin/sh\n");
+#endif
     auto broken = Tazelish::FindInstallation(paths, platform, Parsed("1.0.0"));
     REQUIRE(broken.has_value());
     CHECK_FALSE(broken->healthy);
+    WriteText(tazel, "#!/bin/sh\n");
     fs::permissions(tazel, fs::perms(0755));
     auto healthy = Tazelish::FindInstallation(paths, platform, Parsed("1.0.0"));
     REQUIRE(healthy.has_value());

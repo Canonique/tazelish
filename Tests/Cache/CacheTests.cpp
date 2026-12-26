@@ -76,8 +76,10 @@ TEST_CASE("a verified download is cached by digest and reused", "[cache]")
     REQUIRE_OK(entry);
     CHECK(entry->filename() == fixture.digest);
     CHECK(ReadText(*entry) == kContent);
+#if !defined(_WIN32)
     CHECK(fs::status(*entry).permissions()
           == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
     REQUIRE_OK(fixture.Get(fixture.digest, kContent.size()));
     CHECK(fixture.server.Requests().size() == 1);
     CHECK(fixture.Entries() == 1);

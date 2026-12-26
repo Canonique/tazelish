@@ -65,7 +65,7 @@ namespace Canonique::Tazelish
             if (Verify(entry, request))
             {
                 reporter.Debug(
-                    fmt::format("using the cached {}", entry.string()));
+                    fmt::format("using the cached {}", PathText(entry)));
                 return entry;
             }
             reporter.Warning(fmt::format("the cached {} no longer matches its "
@@ -120,7 +120,7 @@ namespace Canonique::Tazelish
         }
         reporter.Debug(fmt::format("verified and cached {} as {}",
                                    request.label,
-                                   entry.string()));
+                                   PathText(entry)));
         return entry;
     }
 

@@ -15,9 +15,15 @@ build:linux --host_cxxopt=-std=c++17
 build:macos --cxxopt=-std=c++17
 build:macos --host_cxxopt=-std=c++17
 build:macos --macos_minimum_os=15.0
+# clang-cl, not cl.exe: the same compiler and the same warnings as on Linux and macOS, with the headers and libraries of
+# the Microsoft toolchain (Architecture.md: built with LLVM). Bazel finds LLVM through BAZEL_LLVM, the registry or
+# C:\Program Files\LLVM.
+build:windows --repo_env=USE_CLANG_CL=1
 build:windows --cxxopt=/std:c++17
 build:windows --host_cxxopt=/std:c++17
 build:windows --cxxopt=/utf-8
+# The end-to-end tests take their programs by a path below the runfiles directory, which Windows has only with this.
+build:windows --enable_runfiles
 
 # ASan and UBSan over the whole test suite (Architecture.md §14): bazel test //Tests/... --config=asan
 build:asan --copt=-fsanitize=address,undefined --linkopt=-fsanitize=address,undefined

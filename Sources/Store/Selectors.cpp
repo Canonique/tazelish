@@ -22,7 +22,7 @@ namespace Canonique::Tazelish
             return Fail(
                 Diag::kInvalidSelectorState,
                 fmt::format("{} is damaged: it must map selectors to versions",
-                            file.string()));
+                            PathText(file)));
         };
         auto content = ReadFileLimited(file, 65536);
         if (!content)

@@ -7,7 +7,6 @@
 // temporary directory all come from the environment. Only this executable reads
 // those variables.
 
-#include <cstdlib>
 #include <string>
 
 #include "Canonique/Cli/Commands.hpp"
@@ -22,8 +21,7 @@ namespace
     std::string
     Variable(const char *name)
     {
-        const char *value = std::getenv(name);
-        return value != nullptr ? value : "";
+        return Tazelish::GetEnvironment(name).value_or("");
     }
 } // namespace
 
@@ -36,17 +34,27 @@ main(int argc, char **argv)
     config.extraCaFile = Variable("TAZELISH_TEST_CA_FILE");
     config.trustAnchor
         = Tazelish::Testing::AnchorOf(Tazelish::Testing::kPrimary);
-    config.hostOverride = Tazelish::HostInfo{ { Tazelish::OsKind::kLinux,
-                                                Tazelish::Arch::kX64,
-                                                Tazelish::Libc::kGlibc },
-                                              { 2, 36, 0 } };
+    // Linux, whatever runs the tests, so that the fixtures are the same
+    // everywhere; Windows for the test of ZIP packages.
+    config.hostOverride
+        = Variable("TAZELISH_TEST_HOST") == "win-x64"
+              ? Tazelish::HostInfo{ { Tazelish::OsKind::kWindows,
+                                      Tazelish::Arch::kX64,
+                                      Tazelish::Libc::kNone },
+                                    { 10, 0, 20348 } }
+              : Tazelish::HostInfo{ { Tazelish::OsKind::kLinux,
+                                      Tazelish::Arch::kX64,
+                                      Tazelish::Libc::kGlibc },
+                                    { 2, 36, 0 } };
     // Without a directory of its own the machine scope is somewhere that cannot
     // exist, never the real one.
     const std::string machine = Variable("TAZELISH_TEST_MACHINE_ROOT");
-    config.machineStateRoot = Tazelish::fs::path(
+    config.machineStateRoot = Tazelish::PathFromText(
         machine.empty() ? "/nonexistent/tazelish-machine" : machine);
     config.machineBinDirectory = *config.machineStateRoot / "bin";
     config.requireAdministratorForMachine = machine.empty();
+    // As on a system without a machine scope.
+    config.machineScope = Variable("TAZELISH_TEST_NO_MACHINE_SCOPE").empty();
     return Tazelish::RunTazelish(config,
                                  argc,
                                  argv,

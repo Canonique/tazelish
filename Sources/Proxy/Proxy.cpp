@@ -35,7 +35,10 @@ namespace Canonique::Tazelish
             {
                 return Fail(user.error());
             }
-            auto machine = GetScopePaths(Scope::kMachine, config);
+            // Without a machine scope there is the user's alone to read.
+            auto machine = GetScopePaths(config.machineScope ? Scope::kMachine
+                                                             : Scope::kUser,
+                                         config);
             if (!machine)
             {
                 return Fail(machine.error());

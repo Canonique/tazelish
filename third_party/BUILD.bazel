@@ -3,6 +3,23 @@
 
 exports_files(glob(["*.BUILD.bazel"]))
 
-# The notices of the files of LibreSSL, taken from their headers; renew them with the version. `tazelish license`
-# prints them.
-exports_files(["licenses/libressl-notices.txt"])
+# The notices of the files of LibreSSL and libarchive, taken from their comments; `tazelish license` prints them.
+# The committed files are what the program embeds, and //Tests/Licenses fails when a new version of a library has
+# other notices. To renew them:
+#   bazelisk build //third_party:libressl_notices //third_party:libarchive_notices
+#   cp bazel-bin/third_party/libressl-notices.generated.txt third_party/licenses/libressl-notices.txt
+#   cp bazel-bin/third_party/libarchive-notices.generated.txt third_party/licenses/libarchive-notices.txt
+# liblzma (0BSD) and zlib need no more than their license files, which the program takes from their archives.
+exports_files(glob(["licenses/*"]))
+
+[genrule(
+    name = library + "_notices",
+    srcs = ["@%s//:notice_sources" % library],
+    outs = [library + "-notices.generated.txt"],
+    cmd = "echo $(SRCS) > $@.list && $(execpath //Build:notices) $@ '%s' $@.list" % title,
+    tools = ["//Build:notices"],
+    visibility = ["//Tests:__subpackages__"],
+) for library, title in [
+    ("libarchive", "libarchive 3.8.12"),
+    ("libressl", "LibreSSL 4.4.1"),
+]]

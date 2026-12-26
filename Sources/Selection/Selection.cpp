@@ -42,7 +42,7 @@ namespace Canonique::Tazelish
         const auto unreadable = [&](std::string_view reason) {
             return Fail(
                 Diag::kUnreadableSelectionFile,
-                fmt::format("could not read {}: {}", path.string(), reason));
+                fmt::format("could not read {}: {}", PathText(path), reason));
         };
         if (error)
         {
@@ -64,7 +64,7 @@ namespace Canonique::Tazelish
             return Fail(
                 Diag::kInvalidSelectionFile,
                 fmt::format("{} does not hold exactly one version or selector",
-                            path.string()));
+                            PathText(path)));
         }
         return std::optional<VersionRequest>{ *request };
     }
@@ -75,7 +75,7 @@ namespace Canonique::Tazelish
         for (fs::path current = directory; !current.empty();
              current = current.parent_path())
         {
-            const fs::path file = current / fs::path(kSelectionFileName);
+            const fs::path file = current / PathFromText(kSelectionFileName);
             auto request = ReadSelectionFile(file);
             if (!request)
             {

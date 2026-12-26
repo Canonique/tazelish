@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
 // SPDX-License-Identifier: MIT
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,9 +20,12 @@ using Canonique::Tazelish::Testing::File;
 using Canonique::Tazelish::Testing::PackageBytes;
 using Canonique::Tazelish::Testing::ReadText;
 using Canonique::Tazelish::Testing::Symlink;
+using Canonique::Tazelish::Testing::TarBytes;
 using Canonique::Tazelish::Testing::TempDirectory;
 using Canonique::Tazelish::Testing::WritePackage;
 using Canonique::Tazelish::Testing::WriteText;
+using Canonique::Tazelish::Testing::XzBytes;
+using Canonique::Tazelish::Testing::XzCheck;
 using Tazelish::Diag;
 using Tazelish::PackageFormat;
 
@@ -41,6 +45,19 @@ namespace
             const Tazelish::ExtractionLimits &limits = {})
         {
             WritePackage(directory / "package", entries, format);
+            return Extract(format, limits);
+        }
+        Tazelish::Status
+        RunBytes(const std::string &package,
+                 PackageFormat format = PackageFormat::kTarXz,
+                 const Tazelish::ExtractionLimits &limits = {})
+        {
+            WriteText(directory / "package", package);
+            return Extract(format, limits);
+        }
+        Tazelish::Status
+        Extract(PackageFormat format, const Tazelish::ExtractionLimits &limits)
+        {
             return Tazelish::ExtractPackage(directory / "package",
                                             directory / "parent" / "out",
                                             kTop,
@@ -80,10 +97,94 @@ namespace
         CHECK(extraction.Siblings() == 0);
     }
 
+    /// As Rejected, for a package given by its bytes.
+    void
+    RejectedBytes(const std::string &package,
+                  PackageFormat format,
+                  Diag code,
+                  const Tazelish::ExtractionLimits &limits = {})
+    {
+        Extraction extraction;
+        REQUIRE_FAILS(extraction.RunBytes(package, format, limits), code);
+        CHECK(extraction.Siblings() == 0);
+    }
+
+#if !defined(_WIN32)
     fs::perms
     Mode(const fs::path &path)
     {
         return fs::status(path).permissions();
+    }
+#endif
+
+    /// Writes a little-endian number of `bytes` bytes at `position`.
+    void
+    Put(std::string &zip,
+        std::size_t position,
+        std::uint32_t value,
+        std::size_t bytes)
+    {
+        for (std::size_t i = 0; i < bytes; ++i)
+        {
+            zip.at(position + i)
+                = static_cast<char>((value >> (8U * i)) & 0xffU);
+        }
+    }
+
+    /// Changes a field in the headers of the ZIP entry `name`: at `local` in
+    /// its local header and at `central` in the central directory.
+    std::string
+    PatchZip(std::string zip,
+             const std::string &name,
+             std::size_t local,
+             std::size_t central,
+             std::uint32_t value,
+             std::size_t bytes)
+    {
+        struct Header
+        {
+            std::string signature;
+            std::size_t nameAt;
+            std::size_t field;
+        };
+        int patched = 0;
+        for (const Header &header : { Header{ "PK\x03\x04", 30, local },
+                                      Header{ "PK\x01\x02", 46, central } })
+        {
+            for (auto at = zip.find(header.signature); at != std::string::npos;
+                 at = zip.find(header.signature, at + 1))
+            {
+                if (zip.compare(at + header.nameAt, name.size(), name) == 0)
+                {
+                    // 0: this header has no such field.
+                    if (header.field != 0)
+                    {
+                        Put(zip, at + header.field, value, bytes);
+                    }
+                    ++patched;
+                }
+            }
+        }
+        REQUIRE(patched == 2);
+        return zip;
+    }
+
+    /// Two small files and a directory, for the tests of compressions.
+    std::vector<Entry>
+    Plain()
+    {
+        return { Directory(kTop),
+                 File(kTop + "/text", std::string(3000, 't')),
+                 File(kTop + "/sub/more", "more") };
+    }
+
+    void
+    ExtractsPlain(const std::string &package, PackageFormat format)
+    {
+        Extraction extraction;
+        REQUIRE_OK(extraction.RunBytes(package, format));
+        CHECK(ReadText(extraction.Out() / "text") == std::string(3000, 't'));
+        CHECK(ReadText(extraction.Out() / "sub/more") == "more");
     }
 } // namespace
 
@@ -153,18 +254,246 @@ TEST_CASE("a package is extracted with safe permissions", "[archive]")
                                     File(kTop + "/bin/tazel", "program", 06755),
                                     File(kTop + "/data", "text", 0666),
                                     File(kTop + "/empty", ""),
-                                    File(kTop + "/deep/er/file", "x"),
-                                    Symlink(kTop + "/bin/alias", "tazel") },
+                                    File(kTop + "/deep/er/file", "x") },
                                   format));
         const fs::path out = extraction.Out();
         CHECK(ReadText(out / "bin/tazel") == "program");
         CHECK(ReadText(out / "data") == "text");
         CHECK(ReadText(out / "empty").empty());
         CHECK(ReadText(out / "deep/er/file") == "x");
-        CHECK(ReadText(out / "bin/alias") == "program");
+#if !defined(_WIN32)
         CHECK(Mode(out / "bin/tazel") == fs::perms(0755));
         CHECK(Mode(out / "data") == fs::perms(0644));
         CHECK(Mode(out / "bin") == fs::perms(0755));
+#endif
+    }
+}
+
+TEST_CASE("a TAR.XZ package may hold links that stay inside it", "[archive]")
+{
+#if defined(_WIN32)
+    SKIP("packages have no symbolic links on Windows");
+#endif
+    Extraction extraction;
+    REQUIRE_OK(extraction.Run({ Directory(kTop),
+                                File(kTop + "/bin/tazel", "program", 0755),
+                                Symlink(kTop + "/bin/alias", "tazel"),
+                                Symlink(kTop + "/lib", "bin") }));
+    CHECK(ReadText(extraction.Out() / "bin/alias") == "program");
+    CHECK(ReadText(extraction.Out() / "lib/tazel") == "program");
+}
+
+TEST_CASE("a ZIP package holds no links at all", "[archive]")
+{
+    Rejected({ Directory(kTop),
+               File(kTop + "/tazel", "program"),
+               Symlink(kTop + "/alias", "tazel") },
+             Diag::kUnsafeArchiveEntry,
+             PackageFormat::kZip);
+}
+
+TEST_CASE("every integrity check of XZ is read", "[archive]")
+{
+    const std::string tar = TarBytes(Plain());
+    for (const auto check :
+         { XzCheck::kNone, XzCheck::kCrc32, XzCheck::kCrc64, XzCheck::kSha256 })
+    {
+        INFO(static_cast<int>(check));
+        ExtractsPlain(XzBytes(tar, check), PackageFormat::kTarXz);
+    }
+}
+
+TEST_CASE("stored and deflated ZIP entries are read", "[archive]")
+{
+    const std::string stored
+        = PackageBytes(Plain(), PackageFormat::kZip, "zip:compression=store");
+    const std::string deflated
+        = PackageBytes(Plain(), PackageFormat::kZip, "zip:compression=deflate");
+    // The two are what they say.
+    CHECK(stored.size() > 3000);
+    CHECK(deflated.size() < 1500);
+    ExtractsPlain(stored, PackageFormat::kZip);
+    ExtractsPlain(deflated, PackageFormat::kZip);
+}
+
+TEST_CASE("another compression of a package is refused", "[archive]")
+{
+    const std::string tar = TarBytes(Plain());
+    const std::string xz = XzBytes(tar);
+    const std::string zip = PackageBytes(Plain(), PackageFormat::kZip);
+    // A plain TAR file, one compressed twice, and each format as the other.
+    for (const auto &package : { tar, XzBytes(xz), zip })
+    {
+        RejectedBytes(package, PackageFormat::kTarXz, Diag::kArchiveFailure);
+    }
+    for (const auto &package : { tar, xz })
+    {
+        RejectedBytes(package, PackageFormat::kZip, Diag::kArchiveFailure);
+    }
+    // gzip, bzip2 and Zstandard are not decompressed: the first bytes suffice.
+    for (const auto &magic : { std::string("\x1f\x8b\x08\x00", 4),
+                               std::string("BZh9"),
+                               std::string("\x28\xb5\x2f\xfd", 4) })
+    {
+        RejectedBytes(magic + tar,
+                      PackageFormat::kTarXz,
+                      Diag::kArchiveFailure);
+    }
+}
+
+TEST_CASE("XZ filters beside LZMA2 are refused", "[archive]")
+{
+    // A directory and a file, compressed with `xz --lzma2`, `--x86 --lzma2`
+    // and `--delta --lzma2`. The decoders of the last two are not built.
+    const std::string plain(
+        "\xfd\x37\x7a\x58\x5a\x00\x00\x04\xe6\xd6\xb4\x46\x03\xc0\x68\x80"
+        "\x14\x21\x01\x0c\x00\x00\x00\x00\x79\x4f\x10\x96\xe0\x09\xff\x00"
+        "\x60\x5d\x00\x3a\x18\x4b\xba\xe8\x75\xc6\x3e\x6a\xf6\xdc\x68\xc6"
+        "\x51\x2b\x88\x0b\x56\x25\x49\xb1\x4a\xe1\x59\x67\x2b\xa7\x29\x55"
+        "\xb2\x1b\xd0\x3f\x1d\x23\x34\xea\x58\xe0\x8d\x53\x8e\xc6\x3f\x61"
+        "\x59\x36\xd9\xb0\x67\x3e\x64\xe3\x06\xa3\x8e\x4a\x48\x51\x87\x52"
+        "\x73\xda\xf3\x62\xda\x40\xae\x76\xd2\x10\xf4\xce\x4b\xc8\x3f\x44"
+        "\x88\x68\x34\x88\xf2\xc4\x52\x18\x27\x20\xdc\x1a\x90\x44\x69\x5b"
+        "\x2e\x66\x00\x00\xe0\x6b\x5e\x9f\x4e\xf3\x84\x2b\x00\x01\x80\x01"
+        "\x80\x14\x00\x00\x22\x54\xf3\x16\xb1\xc4\x67\xfb\x02\x00\x00\x00"
+        "\x00\x04\x59\x5a",
+        164);
+    const std::string x86(
+        "\xfd\x37\x7a\x58\x5a\x00\x00\x04\xe6\xd6\xb4\x46\x04\xc1\x68\x80"
+        "\x14\x04\x00\x21\x01\x0c\x00\x00\x00\x00\x00\x00\xff\xba\xa4\x3b"
+        "\xe0\x09\xff\x00\x60\x5d\x00\x3a\x18\x4b\xba\xe8\x75\xc6\x3e\x6a"
+        "\xf6\xdc\x68\xc6\x51\x2b\x88\x0b\x56\x25\x49\xb1\x4a\xe1\x59\x67"
+        "\x2b\xa7\x29\x55\xb2\x1b\xd0\x3f\x1d\x23\x34\xea\x58\xe0\x8d\x53"
+        "\x8e\xc6\x3f\x61\x59\x36\xd9\xb0\x67\x3e\x64\xe3\x06\xa3\x8e\x4a"
+        "\x48\x51\x87\x52\x73\xda\xf3\x62\xda\x40\xae\x76\xd2\x10\xf4\xce"
+        "\x4b\xc8\x3f\x44\x88\x68\x34\x88\xf2\xc4\x52\x18\x27\x20\xdc\x1a"
+        "\x90\x44\x69\x5b\x2e\x66\x00\x00\xe0\x6b\x5e\x9f\x4e\xf3\x84\x2b"
+        "\x00\x01\x84\x01\x80\x14\x00\x00\x34\x16\x62\x8d\xb1\xc4\x67\xfb"
+        "\x02\x00\x00\x00\x00\x04\x59\x5a",
+        168);
+    const std::string delta(
+        "\xfd\x37\x7a\x58\x5a\x00\x00\x04\xe6\xd6\xb4\x46\x04\xc1\x79\x80"
+        "\x14\x03\x01\x00\x21\x01\x0c\x00\x00\x00\x00\x00\x55\x4c\x09\x7c"
+        "\xe0\x09\xff\x00\x71\x5d\x00\x3a\x3b\x3f\x2e\xba\xbe\xb1\x97\x31"
+        "\x36\x0c\x25\x38\xc8\x65\x1f\x1c\x42\x99\x18\x36\x50\x75\xd9\x75"
+        "\x6f\x97\x29\x2a\x4b\xdd\x6d\xef\x99\x7c\x9b\xcf\xcf\x88\x3f\xef"
+        "\x5a\xe9\x0b\x34\xdb\x55\x31\x34\xee\x26\xad\xab\xb6\xe8\x62\xf5"
+        "\x27\xd5\xb7\x88\x74\x7b\x4b\x4e\xf8\x9e\x7a\x92\x1a\xf1\xd6\x69"
+        "\x7b\x3d\x14\x50\x62\x12\xde\xfe\xff\x59\x11\xf9\x38\x8c\x37\x13"
+        "\x11\xf3\x50\x6f\xff\x40\xd9\x0e\x73\xcd\x0b\x2c\xe8\x3c\xea\xda"
+        "\x6f\xdd\xdc\xaa\x49\xac\xa4\x00\x00\x00\x00\x00\xe0\x6b\x5e\x9f"
+        "\x4e\xf3\x84\x2b\x00\x01\x95\x01\x80\x14\x00\x00\x0a\xc7\xe8\x45"
+        "\xb1\xc4\x67\xfb\x02\x00\x00\x00\x00\x04\x59\x5a",
+        188);
+    Extraction extraction;
+    REQUIRE_OK(extraction.RunBytes(plain));
+    CHECK(ReadText(extraction.Out() / "a") == "x");
+    RejectedBytes(x86, PackageFormat::kTarXz, Diag::kArchiveFailure);
+    RejectedBytes(delta, PackageFormat::kTarXz, Diag::kArchiveFailure);
+}
+
+TEST_CASE("other ZIP compressions and encryption are refused", "[archive]")
+{
+    // Methods the writer can make.
+    for (const std::string method : { "lzma", "xz" })
+    {
+        INFO(method);
+        RejectedBytes(PackageBytes(Plain(),
+                                   PackageFormat::kZip,
+                                   "zip:compression=" + method),
+                      PackageFormat::kZip,
+                      Diag::kUnsafeArchiveEntry);
+    }
+    // Deflate64, bzip2, Zstandard and PPMd, by the number in the headers.
+    const std::string zip = PackageBytes(Plain(), PackageFormat::kZip);
+    for (const std::uint32_t method : { 9U, 12U, 93U, 98U })
+    {
+        INFO(method);
+        RejectedBytes(PatchZip(zip, kTop + "/text", 8, 10, method, 2),
+                      PackageFormat::kZip,
+                      Diag::kUnsafeArchiveEntry);
+    }
+    // The first bit of the flags: the entry is encrypted.
+    const std::string stored
+        = PackageBytes(Plain(), PackageFormat::kZip, "zip:compression=store");
+    RejectedBytes(PatchZip(stored, kTop + "/text", 6, 8, 0x0009U, 2),
+                  PackageFormat::kZip,
+                  Diag::kUnsafeArchiveEntry);
+}
+
+TEST_CASE("a ZIP entry that is no file or directory is refused", "[archive]")
+{
+    const std::string zip = PackageBytes(Plain(), PackageFormat::kZip);
+    // A character device, a block device and a socket, in the Unix mode that
+    // the central directory holds.
+    for (const std::uint32_t type : { 0020000U, 0060000U, 0140000U })
+    {
+        INFO(type);
+        RejectedBytes(
+            PatchZip(zip, kTop + "/text", 0, 38, (type | 0644U) << 16U, 4),
+            PackageFormat::kZip,
+            Diag::kUnsafeArchiveEntry);
+    }
+    // libarchive reads a FIFO as a file (Info-Zip writes one for data from a
+    // pipe): what comes out is a plain file.
+    Extraction extraction;
+    REQUIRE_OK(extraction.RunBytes(
+        PatchZip(zip, kTop + "/text", 0, 38, (0010000U | 0644U) << 16U, 4),
+        PackageFormat::kZip));
+    CHECK(fs::is_regular_file(fs::symlink_status(extraction.Out() / "text")));
+}
+
+TEST_CASE("names that Windows would read otherwise are refused", "[archive]")
+{
+    for (const std::string name : { "CON",
+                                    "nul.txt",
+                                    "bin/Aux",
+                                    "prn .log",
+                                    "COM1",
+                                    "lpt9.tar.xz",
+                                    "com\xc2\xb2",
+                                    "conin$",
+                                    "dir./file",
+                                    "file.",
+                                    "file ",
+                                    "a<b",
+                                    "a>b",
+                                    "a\"b",
+                                    "a|b",
+                                    "a?b",
+                                    "a*b" })
+    {
+        INFO(name);
+        CHECK_FALSE(static_cast<bool>(Tazelish::CheckWindowsName(name)));
+        Rejected({ Directory(kTop), File(kTop + "/" + name, "x") },
+                 Diag::kUnsafeArchiveEntry,
+                 PackageFormat::kZip);
+    }
+    for (const std::string name : { "console",
+                                    "nul1",
+                                    "COM10",
+                                    "lpt",
+                                    ".hidden",
+                                    "a b/c.d",
+                                    "bin/tazel.exe" })
+    {
+        INFO(name);
+        CHECK(static_cast<bool>(Tazelish::CheckWindowsName(name)));
+    }
+}
+
+TEST_CASE("names beyond ASCII are extracted", "[archive]")
+{
+    // Latin, Turkish and Japanese letters, as UTF-8.
+    const std::string name
+        = "\xc3\xa9t\xc3\xa9-\xc4\x9f\xc4\xb1-\xe6\x97\xa5.txt";
+    for (const auto format : { PackageFormat::kTarXz, PackageFormat::kZip })
+    {
+        Extraction extraction;
+        REQUIRE_OK(
+            extraction.Run({ Directory(kTop), File(kTop + "/" + name, "x") },
+                           format));
+        CHECK(ReadText(extraction.Out() / Tazelish::PathFromText(name)) == "x");
     }
 }
 
@@ -175,7 +504,9 @@ TEST_CASE("paths that leave the destination are refused", "[archive]")
     for (const std::string &name : { kTop + "/../escaped",
                                      std::string("/tmp/tazelish-test-escaped"),
                                      std::string("../escaped"),
-                                     kTop + "/a/../../escaped" })
+                                     kTop + "/a/../../escaped",
+                                     kTop + "/a\\..\\..\\..\\escaped",
+                                     std::string("C:/escaped") })
     {
         INFO(name);
         auto entries = base;
@@ -311,4 +642,85 @@ TEST_CASE("damaged packages and an existing destination fail", "[archive]")
         Tazelish::ExtractPackage(directory / "good", directory / "three", kTop),
         Diag::kArchiveFailure);
     CHECK(ReadText(directory / "three/keep") == "mine");
+}
+
+TEST_CASE("a truncated or corrupted package is refused", "[archive]")
+{
+    std::string content;
+    for (int i = 0; i < 40000; ++i)
+    {
+        content += static_cast<char>('a' + (i * 7 + i / 251) % 26);
+    }
+    const std::vector<Entry> entries
+        = { Directory(kTop), File(kTop + "/a", content) };
+    const std::string xz = PackageBytes(entries);
+    const std::string deflated = PackageBytes(entries, PackageFormat::kZip);
+    const std::string stored
+        = PackageBytes(entries, PackageFormat::kZip, "zip:compression=store");
+
+    for (const auto &[package, format] :
+         std::vector<std::pair<std::string, PackageFormat>>{
+             { xz, PackageFormat::kTarXz },
+             { deflated, PackageFormat::kZip },
+             { stored, PackageFormat::kZip } })
+    {
+        for (const std::size_t length :
+             { std::size_t{ 0 }, std::size_t{ 10 }, package.size() / 2 })
+        {
+            INFO(length);
+            Extraction extraction;
+            CHECK_FALSE(static_cast<bool>(
+                extraction.RunBytes(package.substr(0, length), format)));
+            CHECK(extraction.Siblings() == 0);
+        }
+        // One changed byte in the middle of the data: the integrity check of
+        // XZ or the CRC32 of the ZIP entry finds it.
+        std::string changed = package;
+        changed[changed.size() / 2]
+            = static_cast<char>(changed[changed.size() / 2] ^ 0x40);
+        Extraction extraction;
+        CHECK_FALSE(static_cast<bool>(extraction.RunBytes(changed, format)));
+        CHECK(extraction.Siblings() == 0);
+    }
+    // A ZIP file without the end of its central directory.
+    Extraction extraction;
+    CHECK_FALSE(static_cast<bool>(
+        extraction.RunBytes(deflated.substr(0, deflated.size() - 1),
+                            PackageFormat::kZip)));
+    CHECK(extraction.Siblings() == 0);
+}
+
+TEST_CASE("a package that expands far beyond its size is stopped", "[archive]")
+{
+    const std::vector<Entry> entries
+        = { Directory(kTop),
+            File(kTop + "/zeros", std::string(8U << 20U, '\0')) };
+    const Tazelish::ExtractionLimits limits{ 10, 1U << 20U };
+    const std::string xz = PackageBytes(entries);
+    const std::string zip = PackageBytes(entries, PackageFormat::kZip);
+    CHECK(xz.size() < 20000);
+    CHECK(zip.size() < 20000);
+    RejectedBytes(xz, PackageFormat::kTarXz, Diag::kUnsafeArchiveEntry, limits);
+    RejectedBytes(zip, PackageFormat::kZip, Diag::kUnsafeArchiveEntry, limits);
+    // A ZIP entry that declares one byte and holds more is an error too.
+    RejectedBytes(PatchZip(zip, kTop + "/zeros", 0, 24, 1U, 4),
+                  PackageFormat::kZip,
+                  Diag::kArchiveFailure,
+                  limits);
+}
+
+TEST_CASE("many entries are stopped", "[archive]")
+{
+    std::vector<Entry> entries = { Directory(kTop) };
+    for (int i = 0; i < 300; ++i)
+    {
+        entries.push_back(File(kTop + "/" + std::to_string(i), ""));
+    }
+    for (const auto format : { PackageFormat::kTarXz, PackageFormat::kZip })
+    {
+        RejectedBytes(PackageBytes(entries, format),
+                      format,
+                      Diag::kUnsafeArchiveEntry,
+                      Tazelish::ExtractionLimits{ 200, 1U << 20U });
+    }
 }

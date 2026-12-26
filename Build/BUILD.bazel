@@ -2,11 +2,20 @@
 # SPDX-License-Identifier: MIT
 
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load(":defs.bzl", "TAZELISH_EXCEPTIONS_COPTS")
 
 exports_files(["defs.bzl"])
 
 cc_binary(
     name = "embed",
     srcs = ["Embed.cpp"],
+    visibility = ["//visibility:public"],
+)
+
+# Collects the license notices of a library's sources (third_party/BUILD.bazel).
+cc_binary(
+    name = "notices",
+    srcs = ["Notices.cpp"],
+    copts = TAZELISH_EXCEPTIONS_COPTS,
     visibility = ["//visibility:public"],
 )

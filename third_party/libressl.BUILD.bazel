@@ -23,7 +23,7 @@ exports_files(["COPYING"])
 ]]
 
 # Their warnings are not ours to fix. Hidden visibility keeps these symbols out of the program's dynamic symbol table:
-# a shared library of the system, libarchive for one, may load OpenSSL, which has functions of the same names.
+# a shared library of the system, a resolver module for one, may load OpenSSL, which has functions of the same names.
 # -UNDEBUG because LibreSSL keeps its assertions in release builds.
 _COPTS = select({
     "@platforms//os:windows": ["/w"],
@@ -362,4 +362,26 @@ cc_library(
         ":crypto",
         ":ssl",
     ],
+)
+
+# Every source compiled on some platform, for third_party:libressl_notices. A label may appear only once.
+filegroup(
+    name = "notice_sources",
+    srcs = {
+        source: None
+        for source in glob(
+            ["crypto/*.c"] + ["crypto/%s/*.c" % directory for directory in _CRYPTO_DIRECTORIES],
+            exclude = _CRYPTO_EXCLUDED,
+        ) + glob([
+            "crypto/**/*.h",
+            "crypto/arch/*/crypto_cpu_caps*.c",
+            "include/**/*.h",
+            "ssl/*.c",
+            "ssl/**/*.h",
+            "tls/*.c",
+            "tls/*.h",
+            "tls/compat/*.c",
+        ]) + _COMPAT_SRCS + _CRYPTO_LINUX_SRCS + _CRYPTO_MACOS_SRCS + _CRYPTO_WINDOWS_SRCS
+    }.keys(),
+    visibility = ["//visibility:public"],
 )

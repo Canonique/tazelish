@@ -7,6 +7,14 @@ tazelish_library(
     srcs = [
         "Platform.cpp",
     ],
+    # Security descriptors and the command line.
+    linkopts = select({
+        "@platforms//os:windows": [
+            "-DEFAULTLIB:advapi32.lib",
+            "-DEFAULTLIB:shell32.lib",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
         "//Sources/Error",
         "//Sources/Text",

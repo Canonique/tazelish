@@ -29,11 +29,15 @@ namespace Canonique::Tazelish::Testing
 
     TempDirectory::TempDirectory()
     {
-        const char *base = std::getenv("TEST_TMPDIR");
-        std::string pattern
-            = std::string(base != nullptr ? base : "/tmp") + "/tazelish-XXXXXX";
-        Check(mkdtemp(pattern.data()) != nullptr, "mkdtemp " + pattern);
-        path_ = fs::canonical(pattern);
+        const auto given = GetEnvironment("TEST_TMPDIR");
+        const fs::path base
+            = given ? PathFromText(*given) : fs::temp_directory_path();
+        const fs::path directory
+            = base / PathFromText("tazelish-" + UniqueSuffix());
+        std::error_code error;
+        Check(fs::create_directory(directory, error),
+              "could not create " + PathText(directory));
+        path_ = fs::canonical(directory);
     }
 
     TempDirectory::~TempDirectory()
@@ -51,14 +55,14 @@ namespace Canonique::Tazelish::Testing
         file.write(content.data(),
                    static_cast<std::streamsize>(content.size()));
         file.close();
-        Check(!file.fail(), "could not write " + path.string());
+        Check(!file.fail(), "could not write " + PathText(path));
     }
 
     std::string
     ReadText(const fs::path &path)
     {
         std::ifstream file(path, std::ios::binary);
-        Check(static_cast<bool>(file), "could not read " + path.string());
+        Check(static_cast<bool>(file), "could not read " + PathText(path));
         return std::string((std::istreambuf_iterator<char>(file)),
                            std::istreambuf_iterator<char>());
     }

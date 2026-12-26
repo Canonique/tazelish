@@ -1,8 +1,31 @@
 # SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
 # SPDX-License-Identifier: MIT
 
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//Build:defs.bzl", "TAZELISH_TEST_COPTS")
+
+# The Tazel of the test packages, stripped because every package carries it.
+cc_binary(
+    name = "fake_tazel",
+    testonly = True,
+    srcs = ["FakeTazel.cpp"],
+    copts = TAZELISH_TEST_COPTS,
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--strip-all"],
+        "@platforms//os:macos": ["-Wl,-S"],
+        "//conditions:default": [],
+    }),
+    deps = ["//Sources/Platform"],
+)
+
+genrule(
+    name = "fake_tazel_source",
+    testonly = True,
+    srcs = [":fake_tazel"],
+    outs = ["FakeTazelProgram.cpp"],
+    cmd = "$(execpath //Build:embed) $@ kFakeTazel tazel=$(execpath :fake_tazel)",
+    tools = ["//Build:embed"],
+)
 
 # The names and public halves of the test keys, and the private halves the tests sign with.
 genrule(
@@ -25,6 +48,7 @@ cc_library(
         "Process.cpp",
         "Server.cpp",
         "Storage.cpp",
+        ":fake_tazel_source",
         ":test_keys",
     ],
     hdrs = [
@@ -44,12 +68,14 @@ cc_library(
         "//Sources/Crypto",
         "//Sources/Embed",
         "//Sources/Metadata",
+        "//Sources/Paths",
         "//Sources/Platform",
         "//Sources/Version",
-        "//third_party/system:libarchive",
+        "@libarchive//:writer",
         "@libressl//:crypto",
         "@libressl//:tls",
         "@mldsa_native//:mldsa87_sign",
+        "@xz//:lzma_encoder",
         "@catch3//:catch3",
         "@fmt",
     ],

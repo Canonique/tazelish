@@ -112,6 +112,13 @@ namespace Canonique::Tazelish
               "Windows).",
               "Run the command as an administrator, for example with `sudo`, "
               "or use the user scope." },
+            { Diag::kMachineScopeUnsupported,
+              "Machine scope not supported",
+              "Tazelish has no machine scope on this operating system yet. On "
+              "Windows, ordinary users may create directories under "
+              "%ProgramData%, so one user could put a program there that "
+              "another user's `tazel` would run.",
+              "Use the user scope: leave out `machine`." },
 
             { Diag::kInvalidVersion,
               "Invalid version or selector",

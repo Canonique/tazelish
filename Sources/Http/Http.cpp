@@ -665,7 +665,10 @@ namespace Canonique::Tazelish
             {
 #if defined(_WIN32)
                 u_long nonBlocking = 1;
-                return ioctlsocket(socket, FIONBIO, &nonBlocking) == 0;
+                return ioctlsocket(socket,
+                                   static_cast<long>(FIONBIO),
+                                   &nonBlocking)
+                       == 0;
 #else
                 const int flags = fcntl(socket, F_GETFL, 0);
                 bool prepared
@@ -1358,7 +1361,7 @@ namespace Canonique::Tazelish
         {
             return Fail(
                 Diag::kFilesystemError,
-                fmt::format("could not create {}", destination.string()));
+                fmt::format("could not create {}", PathText(destination)));
         }
         auto result = HttpGetStream(
             url,
@@ -1369,7 +1372,7 @@ namespace Canonique::Tazelish
                 {
                     return Fail(Diag::kFilesystemError,
                                 fmt::format("could not write {}",
-                                            destination.string()));
+                                            PathText(destination)));
                 }
                 return {};
             });
@@ -1382,7 +1385,7 @@ namespace Canonique::Tazelish
         {
             return Fail(
                 Diag::kFilesystemError,
-                fmt::format("could not write {}", destination.string()));
+                fmt::format("could not write {}", PathText(destination)));
         }
         return {};
     }

@@ -11,10 +11,23 @@ load("//Build:defs.bzl", "TAZELISH_COPTS", "tazelish_test")
     testonly = True,
     srcs = ["TestingMain.cpp"],
     copts = TAZELISH_COPTS,
+    # As the program is linked (Applications/Tazelish).
+    additional_linker_inputs = select({
+        "@platforms//os:windows": ["//Applications/Tazelish:Tazelish.manifest"],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:windows": [
+            "/MANIFEST:EMBED",
+            "/MANIFESTINPUT:$(execpath //Applications/Tazelish:Tazelish.manifest)",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
         library,
         "//Sources/Cli",
         "//Sources/Config",
+        "//Sources/Platform",
         "//Tests/Support",
     ],
 ) for name, library in [
@@ -37,6 +50,7 @@ tazelish_test(
     deps = [
         "//Sources/Crypto",
         "//Sources/Json",
+        "//Sources/Platform",
         "//Sources/Text",
         "//Tests/Support",
     ],

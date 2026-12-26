@@ -11,8 +11,7 @@ tazelish_library(
         "//Sources/Error",
         "//Sources/Platform",
         "//Sources/Text",
-        "//third_party/system:libarchive",
-        "//third_party/system:liblzma",
         "@fmt",
+        "@libarchive//:archive",
     ],
 )

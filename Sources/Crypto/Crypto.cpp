@@ -227,7 +227,7 @@ namespace Canonique::Tazelish
         if (!file)
         {
             return Fail(Diag::kFilesystemError,
-                        fmt::format("could not open {}", path.string()));
+                        fmt::format("could not open {}", PathText(path)));
         }
         auto hash = Sha256::Create();
         if (!hash)
@@ -252,7 +252,7 @@ namespace Canonique::Tazelish
         if (file.bad())
         {
             return Fail(Diag::kFilesystemError,
-                        fmt::format("could not read {}", path.string()));
+                        fmt::format("could not read {}", PathText(path)));
         }
         auto hex = hash->FinishHex();
         if (!hex)

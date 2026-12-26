@@ -20,16 +20,19 @@ SHA-256 ([Security](docs/security.md)).
 
 ## Building
 
-Bazel and clang, with libarchive and liblzma of the system. [LibreSSL](https://www.libressl.org/) (TLS, Ed25519,
-SHA-256) and [mldsa-native](https://github.com/pq-code-package/mldsa-native) (ML-DSA-87 verification) are built from
-pinned sources and linked into the program:
+Bazel and clang. [LibreSSL](https://www.libressl.org/) (TLS, Ed25519, SHA-256),
+[mldsa-native](https://github.com/pq-code-package/mldsa-native) (ML-DSA-87 verification),
+[libarchive](https://libarchive.org/) with [liblzma](https://tukaani.org/xz/) and [zlib](https://zlib.net/) (unpacking)
+and the other libraries are built from pinned sources and linked into the program; none comes from the build host:
 
 ```text
 bazel build //Applications/Tazelish:tazelish
 bazel test //Tests/...
 ```
 
-So far it is built and tested on Linux x64 only. [CONTRIBUTING.md](CONTRIBUTING.md) says how the code is written.
+On macOS, Xcode's clang is used. On Windows, `clang-cl` of [LLVM](https://llvm.org/) with the headers and libraries of
+Visual Studio, and the bash of Git for the build's scripts. It is tested on Linux x64; CI also runs the tests on macOS
+arm64 and Windows x64, where they have not passed yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how the code is written.
 
 ## Security
 

@@ -1,0 +1,209 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# The part of libarchive that Tazelish uses, as static libraries: reading TAR (in xz) and ZIP (stored or deflated)
+# and writing what was read to disk. Nothing else is compiled into the program: no other formats or filters, no
+# external programs, no ACLs or extended attributes, no iconv and no cryptography. The configuration is
+# third_party/libarchive/tazelish_libarchive_config.h.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["COPYING"])
+
+# Its warnings are not ours to fix. The stack protector stays: these are the parsers of what is downloaded.
+_COPTS = select({
+    "@platforms//os:windows": ["/w"],
+    "//conditions:default": [
+        "-w",
+        "-fvisibility=hidden",
+        "-fstack-protector-strong",
+    ],
+})
+
+_DEFINES = [
+    "LIBARCHIVE_STATIC",
+    "PLATFORM_CONFIG_H=\\\"tazelish_libarchive_config.h\\\"",
+] + select({
+    "@platforms//os:linux": [
+        "_GNU_SOURCE",
+        "_FILE_OFFSET_BITS=64",
+    ],
+    "@platforms//os:macos": [],
+    "@platforms//os:windows": [
+        "_CRT_SECURE_NO_WARNINGS",
+        "_CRT_NONSTDC_NO_DEPRECATE",
+        "_WIN32_WINNT=0x0A00",
+        "WIN32_LEAN_AND_MEAN",
+    ],
+})
+
+# archive.h must not declare its functions as imported from a DLL.
+_CONSUMER_DEFINES = ["LIBARCHIVE_STATIC"]
+
+_CONFIG = "@@//third_party/libarchive:config"
+
+# Everything but the ZIP reader.
+_CORE_SRCS = [
+    "libarchive/archive_acl.c",
+    "libarchive/archive_check_magic.c",
+    "libarchive/archive_cryptor.c",
+    "libarchive/archive_digest.c",
+    "libarchive/archive_entry.c",
+    "libarchive/archive_entry_sparse.c",
+    "libarchive/archive_entry_stat.c",
+    "libarchive/archive_entry_strmode.c",
+    "libarchive/archive_entry_xattr.c",
+    "libarchive/archive_hmac.c",
+    "libarchive/archive_pack_dev.c",
+    "libarchive/archive_ppmd8.c",
+    "libarchive/archive_random.c",
+    "libarchive/archive_rb.c",
+    "libarchive/archive_read.c",
+    "libarchive/archive_read_add_passphrase.c",
+    "libarchive/archive_read_open_filename.c",
+    "libarchive/archive_read_support_filter_xz.c",
+    "libarchive/archive_read_support_format_tar.c",
+    "libarchive/archive_string.c",
+    "libarchive/archive_string_sprintf.c",
+    "libarchive/archive_time.c",
+    "libarchive/archive_umask.c",
+    "libarchive/archive_util.c",
+    "libarchive/archive_virtual.c",
+]
+
+_CORE_POSIX_SRCS = [
+    "libarchive/archive_entry_copy_stat.c",
+    "libarchive/archive_write_disk_posix.c",
+]
+
+_CORE_WINDOWS_SRCS = [
+    "libarchive/archive_entry_copy_bhfi.c",
+    "libarchive/archive_windows.c",
+    "libarchive/archive_write_disk_windows.c",
+]
+
+# BLAKE2 belongs to formats that are not built.
+_HEADERS = glob(
+    ["libarchive/*.h"],
+    exclude = ["libarchive/archive_blake2*.h"],
+)
+
+# What only the tests link: writing packages, hostile ones too.
+_WRITER_SRCS = [
+    "libarchive/archive_options.c",
+    "libarchive/archive_write.c",
+    "libarchive/archive_write_add_filter_xz.c",
+    "libarchive/archive_write_open_fd.c",
+    "libarchive/archive_write_open_filename.c",
+    "libarchive/archive_write_set_format_pax.c",
+    "libarchive/archive_write_set_format_ustar.c",
+    "libarchive/archive_write_set_format_zip.c",
+    "libarchive/archive_write_set_options.c",
+    "libarchive/archive_write_set_passphrase.c",
+]
+
+# Every source compiled on some platform, for third_party:libarchive_notices.
+filegroup(
+    name = "notice_sources",
+    srcs = _CORE_SRCS + _CORE_POSIX_SRCS + _CORE_WINDOWS_SRCS + _HEADERS + [
+        "libarchive/archive_crc32.c",
+        "libarchive/archive_read_support_format_zip.c",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "core",
+    srcs = _CORE_SRCS + _HEADERS + select({
+        "@platforms//os:windows": _CORE_WINDOWS_SRCS,
+        "//conditions:default": _CORE_POSIX_SRCS,
+    }),
+    hdrs = [
+        "libarchive/archive.h",
+        "libarchive/archive_entry.h",
+    ],
+    copts = _COPTS,
+    defines = _CONSUMER_DEFINES,
+    includes = ["libarchive"],
+    local_defines = _DEFINES,
+    deps = [
+        _CONFIG,
+        "@xz//:lzma",
+    ],
+)
+
+cc_library(
+    name = "zip_reader",
+    srcs = [
+        "libarchive/archive_crc32.c",
+        "libarchive/archive_read_support_format_zip.c",
+    ] + _HEADERS,
+    copts = _COPTS,
+    local_defines = _DEFINES + ["TAZELISH_LIBARCHIVE_ZIP"],
+    deps = [
+        ":core",
+        _CONFIG,
+        "@zlib//:inflate",
+    ],
+)
+
+cc_library(
+    name = "archive",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":core",
+        ":zip_reader",
+    ],
+)
+
+# archive_write_set_format.c has the one helper the writers need beside a table of every format libarchive can
+# write. The table is never used: its other entries are pointed at the ZIP writer instead of linking them.
+cc_library(
+    name = "writer_helpers",
+    testonly = True,
+    srcs = ["libarchive/archive_write_set_format.c"] + _HEADERS,
+    copts = _COPTS,
+    local_defines = _DEFINES + ["TAZELISH_LIBARCHIVE_WRITER"] + [
+        "archive_write_set_format_%s=archive_write_set_format_zip" % name
+        for name in [
+            "7zip",
+            "ar_bsd",
+            "ar_svr4",
+            "cpio",
+            "cpio_bin",
+            "cpio_newc",
+            "cpio_odc",
+            "cpio_pwb",
+            "gnutar",
+            "iso9660",
+            "mtree",
+            "mtree_classic",
+            "raw",
+            "shar",
+            "shar_dump",
+            "v7tar",
+            "warc",
+            "xar",
+        ]
+    ],
+    deps = [
+        ":archive",
+        _CONFIG,
+    ],
+)
+
+cc_library(
+    name = "writer",
+    testonly = True,
+    srcs = _WRITER_SRCS + _HEADERS,
+    copts = _COPTS,
+    local_defines = _DEFINES + ["TAZELISH_LIBARCHIVE_WRITER"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":archive",
+        ":writer_helpers",
+        _CONFIG,
+        "@xz//:lzma_encoder",
+        "@zlib//:deflate",
+    ],
+)
