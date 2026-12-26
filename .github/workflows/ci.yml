@@ -21,16 +21,14 @@ jobs:
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # macOS has not run green yet. This goes when it has.
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x64, os: ubuntu-26.04, flags: "", experimental: false }
-          - { name: "linux-x64, ASan and UBSan", os: ubuntu-26.04, flags: "--config=asan", experimental: false }
-          - { name: macos-arm64, os: macos-26, flags: "", experimental: true }
-          - { name: windows-x64, os: windows-2025, flags: "", experimental: false }
+          - { name: linux-x64, os: ubuntu-26.04, flags: "" }
+          - { name: "linux-x64, ASan and UBSan", os: ubuntu-26.04, flags: "--config=asan" }
+          - { name: macos-arm64, os: macos-26, flags: "" }
+          - { name: windows-x64, os: windows-2025, flags: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
