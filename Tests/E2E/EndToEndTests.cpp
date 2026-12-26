@@ -126,6 +126,8 @@ namespace
             environment = {
                 { "TAZELISH_TEST_STORAGE_URL", server.BaseUrl() },
                 { "TAZELISH_TEST_CA_FILE", server.CaFile() },
+                { "TAZELISH_TEST_MACHINE_ROOT",
+                  Tazelish::PathText(root / "machine") },
             };
 #if defined(_WIN32)
             const auto system = Tazelish::GetEnvironment("SystemRoot");
@@ -643,8 +645,7 @@ TEST_CASE("the machine scope serves every user and the user scope wins",
 {
     World world;
     const std::map<std::string, std::string> machine
-        = { { "TAZELISH_TEST_MACHINE_ROOT",
-              Tazelish::PathText(world.root / "machine") } };
+        = { { "TAZELISH_TEST_MACHINE_FOR_ALL", "1" } };
     REQUIRE_EXIT(world.Tazelish({ "machine", "install", "lts" }, machine), 0);
     CHECK(fs::exists(world.root / "machine/versions/tazel-1.0.0-linux-x64"
                      / kTazel));
@@ -662,9 +663,9 @@ TEST_CASE("the machine scope serves every user and the user scope wins",
 
     // Without privileges the machine scope refuses; the check comes before any
     // request.
-    auto refused = world.Tazelish({ "machine", "install", "1.0.0" });
     if (!Tazelish::IsAdministrator())
     {
+        auto refused = world.Tazelish({ "machine", "install", "1.0.0" });
         REQUIRE_EXIT(refused, 1);
         CHECK(Contains(refused.err, "E0103"));
     }
@@ -674,8 +675,7 @@ TEST_CASE("without a machine scope it is neither written nor read", "[e2e]")
 {
     World world;
     std::map<std::string, std::string> machine
-        = { { "TAZELISH_TEST_MACHINE_ROOT",
-              Tazelish::PathText(world.root / "machine") } };
+        = { { "TAZELISH_TEST_MACHINE_FOR_ALL", "1" } };
     REQUIRE_EXIT(world.Tazelish({ "machine", "install", "1.0.0" }, machine), 0);
     machine["TAZELISH_TEST_NO_MACHINE_SCOPE"] = "1";
 

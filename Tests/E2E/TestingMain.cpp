@@ -46,13 +46,13 @@ main(int argc, char **argv)
                                       Tazelish::Arch::kX64,
                                       Tazelish::Libc::kGlibc },
                                     { 2, 36, 0 } };
-    // Without a directory of its own the machine scope is somewhere that cannot
-    // exist, never the real one.
-    const std::string machine = Variable("TAZELISH_TEST_MACHINE_ROOT");
-    config.machineStateRoot = Tazelish::PathFromText(
-        machine.empty() ? "/nonexistent/tazelish-machine" : machine);
+    // Always a directory of the test's own. No shared one is safe: a test that
+    // runs as an administrator could install there for all others.
+    config.machineStateRoot
+        = Tazelish::PathFromText(Variable("TAZELISH_TEST_MACHINE_ROOT"));
     config.machineBinDirectory = *config.machineStateRoot / "bin";
-    config.requireAdministratorForMachine = machine.empty();
+    config.requireAdministratorForMachine
+        = Variable("TAZELISH_TEST_MACHINE_FOR_ALL").empty();
     // As on a system without a machine scope.
     config.machineScope = Variable("TAZELISH_TEST_NO_MACHINE_SCOPE").empty();
     return Tazelish::RunTazelish(config,
