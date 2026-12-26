@@ -31,8 +31,8 @@ bazel test //Tests/...
 ```
 
 On macOS, Xcode's clang is used. On Windows, `clang-cl` of [LLVM](https://llvm.org/) with the headers and libraries of
-Visual Studio, and the bash of Git for the build's scripts. It is tested on Linux x64; CI also runs the tests on macOS
-arm64 and Windows x64, where they have not passed yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how the code is written.
+Visual Studio, and the bash of Git for the build's scripts. It is tested on Linux x64 and Windows x64; CI also runs
+the tests on macOS arm64, where they have not all passed yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how the code is written.
 
 ## Security
 

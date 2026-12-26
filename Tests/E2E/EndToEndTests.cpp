@@ -787,11 +787,16 @@ TEST_CASE("completion scripts are accepted by their shells", "[e2e]")
     SKIP("the scripts are for Unix shells");
 #endif
     World world;
+    // macOS has its shells in /bin.
+    const auto find = [](const std::string &shell) {
+        const fs::path path = "/usr/bin/" + shell;
+        return fs::exists(path) ? path : fs::path("/bin/" + shell);
+    };
     for (const std::string shell : { "bash", "zsh", "fish" })
     {
         const auto script = world.Tazelish({ "shell-completion", shell });
         REQUIRE_EXIT(script, 0);
-        const fs::path interpreter = "/usr/bin/" + shell;
+        const fs::path interpreter = find(shell);
         if (!fs::exists(interpreter))
         {
             WARN(shell << " is not installed; its script was not checked");
@@ -816,7 +821,7 @@ TEST_CASE("completion scripts are accepted by their shells", "[e2e]")
                     "echo \"${COMPREPLY[*]}\"\n"
                     "COMP_WORDS=(tazel +l); COMP_CWORD=1; _tazel_proxy; echo "
                     "\"${COMPREPLY[*]}\"\n");
-    Process probe("/usr/bin/bash",
+    Process probe(find("bash"),
                   { Tazelish::PathText(world.root / "probe.bash") },
                   world.environment,
                   world.project);
