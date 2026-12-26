@@ -16,6 +16,31 @@ namespace Canonique::Tazelish
 {
     namespace fs = std::filesystem;
 
+    /// A path as UTF-8 text, for messages, JSON and files. On Windows,
+    /// path::string() converts to the code page of the system and can fail;
+    /// code of Tazelish uses this instead.
+    std::string
+    PathText(const fs::path &path);
+    /// The path that UTF-8 text names (on Unix, the bytes as they are).
+    fs::path
+    PathFromText(std::string_view text);
+    /// One argument of a Windows command line, quoted as CommandLineToArgvW and
+    /// the Microsoft C runtime undo it.
+    std::string
+    QuoteWindowsArgument(std::string_view argument);
+    /// The arguments of the program as UTF-8. On Windows they are taken from
+    /// the wide command line, not from `argv`; an argument that is not valid
+    /// Unicode is refused.
+    Result<std::vector<std::string>>
+    ProgramArguments(int argc, char **argv);
+    /// Windows: lets the console show UTF-8 and escape sequences, and keeps
+    /// the line endings of stdout and stderr as written. Unix: nothing.
+    void
+    PrepareConsole();
+    /// Puts the console back as PrepareConsole() found it.
+    void
+    RestoreConsole();
+
     /// The value of an environment variable; an unset variable is std::nullopt,
     /// an empty one is "".
     std::optional<std::string>
@@ -33,7 +58,8 @@ namespace Canonique::Tazelish
     ReadFileLimited(const fs::path &path, std::size_t maximum);
     /// Writes a file atomically: a temporary file in the same directory,
     /// flushed, then renamed over the destination. Private files get mode 0600
-    /// on Unix.
+    /// on Unix; on Windows an access list for the user, SYSTEM and the
+    /// administrators alone.
     Status
     WriteFileAtomic(const fs::path &path,
                     std::string_view content,
@@ -46,7 +72,8 @@ namespace Canonique::Tazelish
                         bool privateFile);
     /// Creates a directory and its parents. With `privateMode`, directories
     /// this call creates get mode 0700 on Unix and an existing leaf directory
-    /// is restricted to 0700 as well.
+    /// is restricted to 0700 as well; on Windows they get the access list of a
+    /// private file, inherited by what is created in them.
     Status
     CreateDirectories(const fs::path &path, bool privateMode);
     Status
@@ -54,7 +81,8 @@ namespace Canonique::Tazelish
     Status
     RemoveFile(const fs::path &path);
     /// Renames atomically, replacing a file destination (not a non-empty
-    /// directory).
+    /// directory). Windows refuses while another process has the file open
+    /// without sharing it, so it is tried again for a few seconds there.
     Status
     RenameAtomic(const fs::path &from, const fs::path &to);
     bool
@@ -114,7 +142,8 @@ namespace Canonique::Tazelish
     /// working directory and standard streams. On Unix the current process is
     /// replaced (execv) so the exit status and signals are Tazel's own; the
     /// function returns only on failure. On Windows the child is awaited and
-    /// its exit code returned.
+    /// its exit code returned; Ctrl+C and Ctrl+Break go to the child, which
+    /// decides what they mean.
     Result<int>
     ExecuteProgram(const fs::path &program,
                    const std::vector<std::string> &arguments);

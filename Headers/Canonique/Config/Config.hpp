@@ -33,6 +33,9 @@ namespace Canonique::Tazelish
         std::optional<fs::path> machineStateRoot;
         std::optional<fs::path> machineBinDirectory;
         bool requireAdministratorForMachine = true;
+        /// Whether there is a machine scope. Without one it is neither written
+        /// nor read.
+        bool machineScope = true;
     };
 
     /// The configuration of the distributed executable.

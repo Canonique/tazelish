@@ -1,5 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
 # SPDX-License-Identifier: MIT
 
+# The same bytes on every system: the documents and licenses are embedded in the program as they are checked out.
+* text=auto eol=lf
+
 # Signed and published bytes: a checkout on Windows must not convert their line endings.
 Tests/Fixtures/** -text
+
+# Generated from the sources of libraries and compared byte by byte (//Tests/Licenses).
+third_party/licenses/** -text
