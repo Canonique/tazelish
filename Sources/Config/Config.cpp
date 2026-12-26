@@ -17,6 +17,11 @@ namespace Canonique::Tazelish
         // executable verifies nothing and therefore downloads nothing: every
         // metadata check fails closed with E4004.
         config.trustAnchor = std::nullopt;
+#if defined(_WIN32)
+        // Nothing yet checks who may write into the machine state root, and by
+        // default any user may create it (E0104).
+        config.machineScope = false;
+#endif
         return config;
     }
 

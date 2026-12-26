@@ -1,21 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
 // SPDX-License-Identifier: MIT
 
-#include <arpa/inet.h>
-#include <cerrno>
+#if defined(_WIN32)
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+// Before <windows.h>, which the headers below may include.
+#    include <winsock2.h>
+#    include <ws2tcpip.h>
+#else
+#    include <arpa/inet.h>
+#    include <fcntl.h>
+#    include <netinet/in.h>
+#    include <poll.h>
+#    include <sys/socket.h>
+#    include <unistd.h>
+#endif
+
 #include <chrono>
-#include <fcntl.h>
 #include <fmt/format.h>
-#include <netinet/in.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <tls.h>
-#include <unistd.h>
 
 #include "Tests/Support/Check.hpp"
 #include "Tests/Support/Server.hpp"
@@ -48,6 +57,137 @@ namespace Canonique::Tazelish::Testing
 
     namespace
     {
+#if defined(_WIN32)
+        using Socket = SOCKET;
+
+        void
+        StartSockets()
+        {
+            static const int started = [] {
+                WSADATA data{};
+                return WSAStartup(MAKEWORD(2, 2), &data);
+            }();
+            Check(started == 0, "WSAStartup");
+        }
+
+        /// Whether the socket can be read within 50 milliseconds.
+        bool
+        Readable(Socket socket)
+        {
+            WSAPOLLFD waiting{ socket, POLLRDNORM, 0 };
+            return WSAPoll(&waiting, 1, 50) > 0;
+        }
+
+        int
+        Receive(Socket socket, void *buffer, std::size_t size, int flags = 0)
+        {
+            return recv(socket,
+                        static_cast<char *>(buffer),
+                        static_cast<int>(size),
+                        flags);
+        }
+
+        int
+        Send(Socket socket, const void *buffer, std::size_t size)
+        {
+            return send(socket,
+                        static_cast<const char *>(buffer),
+                        static_cast<int>(size),
+                        0);
+        }
+
+        void
+        CloseSocket(Socket socket)
+        {
+            closesocket(socket);
+        }
+
+        /// The programs the tests run must not get the server's sockets.
+        void
+        KeepFromChildren(Socket socket)
+        {
+            Check(SetHandleInformation(reinterpret_cast<HANDLE>(socket),
+                                       HANDLE_FLAG_INHERIT,
+                                       0)
+                      != 0,
+                  "SetHandleInformation");
+        }
+
+        void
+        LimitWaits(Socket socket, int seconds)
+        {
+            const DWORD milliseconds = static_cast<DWORD>(seconds) * 1000U;
+            const auto *value = reinterpret_cast<const char *>(&milliseconds);
+            setsockopt(socket,
+                       SOL_SOCKET,
+                       SO_RCVTIMEO,
+                       value,
+                       sizeof milliseconds);
+            setsockopt(socket,
+                       SOL_SOCKET,
+                       SO_SNDTIMEO,
+                       value,
+                       sizeof milliseconds);
+        }
+
+        constexpr int kShutdownWrite = SD_SEND;
+        using AddressLength = int;
+#else
+        using Socket = int;
+
+        void
+        StartSockets()
+        {}
+
+        bool
+        Readable(Socket socket)
+        {
+            pollfd waiting{ socket, POLLIN, 0 };
+            return poll(&waiting, 1, 50) > 0;
+        }
+
+        ssize_t
+        Receive(Socket socket, void *buffer, std::size_t size, int flags = 0)
+        {
+            return recv(socket, buffer, size, flags);
+        }
+
+        // send() must not raise SIGPIPE when the client has left.
+        ssize_t
+        Send(Socket socket, const void *buffer, std::size_t size)
+        {
+#    if defined(MSG_NOSIGNAL)
+            constexpr int kFlags = MSG_NOSIGNAL;
+#    else
+            constexpr int kFlags = 0; // SO_NOSIGPIPE is set instead.
+#    endif
+            return send(socket, buffer, size, kFlags);
+        }
+
+        void
+        CloseSocket(Socket socket)
+        {
+            close(socket);
+        }
+
+        void
+        KeepFromChildren(Socket socket)
+        {
+            Check(fcntl(socket, F_SETFD, FD_CLOEXEC) == 0, "fcntl");
+        }
+
+        void
+        LimitWaits(Socket socket, int seconds)
+        {
+            timeval limit{ seconds, 0 };
+            setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+            setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+        }
+
+        constexpr int kShutdownWrite = SHUT_WR;
+        using AddressLength = socklen_t;
+#endif
+
         EVP_PKEY *
         NewKey()
         {
@@ -143,11 +283,11 @@ namespace Canonique::Tazelish::Testing
         }
 
         // The server's side of the callbacks, on a blocking socket with
-        // timeouts. send() must not raise SIGPIPE when the client has left.
+        // timeouts.
         ssize_t
         ReadSocket(struct tls *, void *buffer, std::size_t size, void *socket)
         {
-            return recv(*static_cast<int *>(socket), buffer, size, 0);
+            return Receive(*static_cast<Socket *>(socket), buffer, size);
         }
 
         ssize_t
@@ -156,18 +296,7 @@ namespace Canonique::Tazelish::Testing
                     std::size_t size,
                     void *socket)
         {
-#if defined(MSG_NOSIGNAL)
-            constexpr int kFlags = MSG_NOSIGNAL;
-#else
-            constexpr int kFlags = 0; // SO_NOSIGPIPE is set instead.
-#endif
-            return send(*static_cast<int *>(socket), buffer, size, kFlags);
-        }
-
-        void
-        CloseOnExec(int socket)
-        {
-            Check(fcntl(socket, F_SETFD, FD_CLOEXEC) == 0, "fcntl");
+            return Send(*static_cast<Socket *>(socket), buffer, size);
         }
     } // namespace
 
@@ -175,6 +304,7 @@ namespace Canonique::Tazelish::Testing
         : handler_(std::move(handler))
         , rawHandshake_(options.rawHandshake)
     {
+        StartSockets();
         EVP_PKEY *authorityKey = NewKey();
         X509 *authority
             = NewCertificate("Tazelish test authority", authorityKey, 1, false);
@@ -247,20 +377,25 @@ namespace Canonique::Tazelish::Testing
                   && tls_configure(context_, config_) == 0,
               "server configuration");
 
-        listener_ = socket(AF_INET, SOCK_STREAM, 0);
-        Check(listener_ >= 0, "socket");
-        CloseOnExec(listener_);
+        const Socket listener = socket(AF_INET, SOCK_STREAM, 0);
+#if defined(_WIN32)
+        Check(listener != INVALID_SOCKET, "socket");
+#else
+        Check(listener >= 0, "socket");
+#endif
+        listener_ = static_cast<std::intptr_t>(listener);
+        KeepFromChildren(listener);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        Check(bind(listener_,
+        Check(bind(listener,
                    reinterpret_cast<sockaddr *>(&address),
                    sizeof(address))
                   == 0,
               "bind");
-        Check(listen(listener_, 16) == 0, "listen");
-        socklen_t length = sizeof(address);
-        Check(getsockname(listener_,
+        Check(listen(listener, 16) == 0, "listen");
+        AddressLength length = sizeof(address);
+        Check(getsockname(listener,
                           reinterpret_cast<sockaddr *>(&address),
                           &length)
                   == 0,
@@ -279,7 +414,7 @@ namespace Canonique::Tazelish::Testing
         {
             connection.join();
         }
-        close(listener_);
+        CloseSocket(static_cast<Socket>(listener_));
         tls_free(context_);
         tls_config_free(config_);
     }
@@ -324,30 +459,35 @@ namespace Canonique::Tazelish::Testing
     void
     TlsServer::Accept()
     {
+        const auto listener = static_cast<Socket>(listener_);
         while (!stopping_)
         {
-            pollfd waiting{ listener_, POLLIN, 0 };
-            if (poll(&waiting, 1, 50) <= 0)
+            if (!Readable(listener))
             {
                 continue;
             }
-            const int socket = accept(listener_, nullptr, nullptr);
+            const Socket socket = accept(listener, nullptr, nullptr);
+#if defined(_WIN32)
+            if (socket != INVALID_SOCKET)
+#else
             if (socket >= 0)
+#endif
             {
-                CloseOnExec(socket);
+                KeepFromChildren(socket);
                 connections_.emplace_back([this, socket] {
-                    Serve(socket);
+                    Serve(static_cast<std::intptr_t>(socket));
                 });
             }
         }
     }
 
     void
-    TlsServer::AnswerRaw(int socket, const std::string &hello)
+    TlsServer::AnswerRaw(std::intptr_t connection, const std::string &hello)
     {
+        auto socket = static_cast<Socket>(connection);
         char buffer[4096];
         // The client's first flight, then whatever it says to the answer.
-        if (recv(socket, buffer, sizeof(buffer), 0) > 0 && !hello.empty())
+        if (Receive(socket, buffer, sizeof(buffer)) > 0 && !hello.empty())
         {
             const ssize_t written
                 = WriteSocket(nullptr, hello.data(), hello.size(), &socket);
@@ -357,12 +497,11 @@ namespace Canonique::Tazelish::Testing
         std::string answer;
         while (!stopping_)
         {
-            pollfd waiting{ socket, POLLIN, 0 };
-            if (poll(&waiting, 1, 50) <= 0)
+            if (!Readable(socket))
             {
                 continue;
             }
-            const ssize_t received = recv(socket, buffer, sizeof(buffer), 0);
+            const auto received = Receive(socket, buffer, sizeof(buffer));
             if (received <= 0)
             {
                 break;
@@ -377,20 +516,19 @@ namespace Canonique::Tazelish::Testing
     }
 
     void
-    TlsServer::Serve(int socket)
+    TlsServer::Serve(std::intptr_t connection)
     {
+        auto socket = static_cast<Socket>(connection);
         // A client that never speaks must not hang the test at shutdown.
-        timeval limit{ 5, 0 };
-        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
-        setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+        LimitWaits(socket, 5);
 #if defined(SO_NOSIGPIPE)
         const int enabled = 1;
         setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 #endif
         if (rawHandshake_)
         {
-            AnswerRaw(socket, *rawHandshake_);
-            close(socket);
+            AnswerRaw(connection, *rawHandshake_);
+            CloseSocket(socket);
             return;
         }
 
@@ -446,10 +584,9 @@ namespace Canonique::Tazelish::Testing
                 stalledCondition_.notify_all();
                 while (!stopping_)
                 {
-                    pollfd waiting{ socket, POLLIN, 0 };
                     char byte = 0;
-                    if (poll(&waiting, 1, 50) > 0
-                        && recv(socket, &byte, 1, MSG_PEEK) <= 0)
+                    if (Readable(socket)
+                        && Receive(socket, &byte, 1, MSG_PEEK) <= 0)
                     {
                         break;
                     }
@@ -465,12 +602,12 @@ namespace Canonique::Tazelish::Testing
 
         // Closing with unread input would reset the connection and could
         // discard what was just sent.
-        shutdown(socket, SHUT_WR);
+        shutdown(socket, kShutdownWrite);
         char sink[512];
-        while (recv(socket, sink, sizeof(sink), 0) > 0)
+        while (Receive(socket, sink, sizeof(sink)) > 0)
         {
         }
-        close(socket);
+        CloseSocket(socket);
     }
 
 } // namespace Canonique::Tazelish::Testing

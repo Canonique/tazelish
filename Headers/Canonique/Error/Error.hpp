@@ -34,6 +34,7 @@ namespace Canonique::Tazelish
         kHostBelowMinimum = 101,
         kHostDetectionFailed = 102,
         kAdministratorRequired = 103,
+        kMachineScopeUnsupported = 104,
 
         // E1000-E1999: configuration and version resolution.
         kInvalidVersion = 1001,

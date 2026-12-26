@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -87,7 +88,7 @@ namespace Canonique::Tazelish::Testing
         std::string
         CaFile() const
         {
-            return (directory_ / "ca.pem").string();
+            return PathText(directory_ / "ca.pem");
         }
         /// The paths requested so far, without the leading slash.
         std::vector<std::string>
@@ -105,16 +106,17 @@ namespace Canonique::Tazelish::Testing
         void
         Accept();
         void
-        Serve(int socket);
+        Serve(std::intptr_t socket);
         void
-        AnswerRaw(int socket, const std::string &hello);
+        AnswerRaw(std::intptr_t socket, const std::string &hello);
 
         Handler handler_;
         TempDirectory directory_;
         std::optional<std::string> rawHandshake_;
         struct tls_config *config_ = nullptr;
         struct tls *context_ = nullptr;
-        int listener_ = -1;
+        /// A socket: a descriptor on Unix, a SOCKET on Windows.
+        std::intptr_t listener_ = -1;
         unsigned port_ = 0;
         std::atomic<bool> stopping_{ false };
         std::mutex mutex_;

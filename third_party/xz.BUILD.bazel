@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# liblzma of XZ Utils, as far as Tazelish uses it: decompressing .xz with the LZMA2 filter and the integrity checks
+# CRC32, CRC64 and SHA-256. No threads, no assembly and none of the BCJ or delta filters. The encoder is a library of
+# its own that only the tests link.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["COPYING.0BSD"])
+
+_COPTS = select({
+    "@platforms//os:windows": ["/w"],
+    "//conditions:default": [
+        "-w",
+        "-fvisibility=hidden",
+        "-fstack-protector-strong",
+    ],
+})
+
+_DEFINES = [
+    "HAVE_CHECK_CRC32",
+    "HAVE_CHECK_CRC64",
+    "HAVE_CHECK_SHA256",
+    "HAVE_DECODERS",
+    "HAVE_DECODER_LZMA1",
+    "HAVE_DECODER_LZMA2",
+    "HAVE_INTTYPES_H",
+    "HAVE_STDBOOL_H",
+    "HAVE_STDINT_H",
+] + select({
+    "@platforms//os:windows": ["_CRT_SECURE_NO_WARNINGS"],
+    "//conditions:default": [],
+})
+
+# lzma.h must not declare its functions as imported from a DLL.
+_CONSUMER_DEFINES = ["LZMA_API_STATIC"]
+
+_INCLUDES = [
+    "src/common",
+    "src/liblzma/api",
+    "src/liblzma/check",
+    "src/liblzma/common",
+    "src/liblzma/delta",
+    "src/liblzma/lz",
+    "src/liblzma/lzma",
+    "src/liblzma/rangecoder",
+    "src/liblzma/simple",
+]
+
+_HEADERS = glob([
+    "src/common/*.h",
+    "src/liblzma/**/*.h",
+])
+
+_DECODER_SRCS = [
+    "src/liblzma/check/check.c",
+    "src/liblzma/check/crc32_fast.c",
+    "src/liblzma/check/crc64_fast.c",
+    "src/liblzma/check/sha256.c",
+    # The .lzma decoder: archive_read_support_filter_xz.c names it, though Tazelish never registers that filter.
+    "src/liblzma/common/alone_decoder.c",
+    "src/liblzma/common/block_decoder.c",
+    "src/liblzma/common/block_header_decoder.c",
+    "src/liblzma/common/block_util.c",
+    "src/liblzma/common/common.c",
+    "src/liblzma/common/filter_common.c",
+    "src/liblzma/common/filter_decoder.c",
+    "src/liblzma/common/filter_flags_decoder.c",
+    "src/liblzma/common/index.c",
+    "src/liblzma/common/index_hash.c",
+    "src/liblzma/common/stream_decoder.c",
+    "src/liblzma/common/stream_flags_common.c",
+    "src/liblzma/common/stream_flags_decoder.c",
+    "src/liblzma/common/vli_decoder.c",
+    "src/liblzma/common/vli_size.c",
+    "src/liblzma/lz/lz_decoder.c",
+    "src/liblzma/lzma/lzma2_decoder.c",
+    "src/liblzma/lzma/lzma_decoder.c",
+]
+
+_ENCODER_SRCS = [
+    "src/liblzma/common/alone_encoder.c",
+    "src/liblzma/common/block_encoder.c",
+    "src/liblzma/common/block_header_encoder.c",
+    "src/liblzma/common/filter_encoder.c",
+    "src/liblzma/common/filter_flags_encoder.c",
+    "src/liblzma/common/index_encoder.c",
+    "src/liblzma/common/stream_encoder.c",
+    "src/liblzma/common/stream_flags_encoder.c",
+    "src/liblzma/common/vli_encoder.c",
+    "src/liblzma/lz/lz_encoder.c",
+    "src/liblzma/lz/lz_encoder_mf.c",
+    "src/liblzma/lzma/fastpos_table.c",
+    "src/liblzma/lzma/lzma2_encoder.c",
+    "src/liblzma/lzma/lzma_encoder.c",
+    "src/liblzma/lzma/lzma_encoder_optimum_fast.c",
+    "src/liblzma/lzma/lzma_encoder_optimum_normal.c",
+    "src/liblzma/lzma/lzma_encoder_presets.c",
+    "src/liblzma/rangecoder/price_table.c",
+]
+
+cc_library(
+    name = "lzma",
+    srcs = _DECODER_SRCS + _HEADERS,
+    hdrs = ["src/liblzma/api/lzma.h"] + glob(["src/liblzma/api/lzma/*.h"]),
+    copts = _COPTS,
+    defines = _CONSUMER_DEFINES,
+    includes = ["src/liblzma/api"],
+    local_defines = _DEFINES,
+    local_includes = _INCLUDES,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "lzma_encoder",
+    testonly = True,
+    srcs = _ENCODER_SRCS + _HEADERS,
+    copts = _COPTS,
+    local_defines = _DEFINES + [
+        "HAVE_ENCODERS",
+        "HAVE_ENCODER_LZMA1",
+        "HAVE_ENCODER_LZMA2",
+        "HAVE_MF_BT2",
+        "HAVE_MF_BT3",
+        "HAVE_MF_BT4",
+        "HAVE_MF_HC3",
+        "HAVE_MF_HC4",
+    ],
+    local_includes = _INCLUDES,
+    visibility = ["//visibility:public"],
+    deps = [":lzma"],
+)

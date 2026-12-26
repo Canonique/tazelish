@@ -43,31 +43,35 @@ genrule(
     name = "license_texts",
     srcs = [
         "//:LICENSE.txt",
+        "//third_party:licenses/libarchive-notices.txt",
         "//third_party:licenses/libressl-notices.txt",
-        "//third_party/system:licenses/libarchive-COPYING",
-        "//third_party/system:licenses/xz-COPYING.0BSD",
         "@fmt//:LICENSE",
         "@indicators//:LICENSE",
+        "@libarchive//:COPYING",
         "@libressl//:COPYING",
         "@mldsa_native//:LICENSE",
         "@neargye_semver//:LICENSE",
         "@tabulate//:LICENSE",
         "@tl-expected//:COPYING",
+        "@xz//:COPYING.0BSD",
         "@yyjson//:LICENSE",
+        "@zlib//:LICENSE",
     ],
     outs = ["LicenseTexts.cpp"],
     cmd = "$(execpath //Build:embed) $@ kLicenseTexts " +
           "'Tazelish (MIT)=$(location //:LICENSE.txt)' " +
           "'fmt (MIT)=$(location @fmt//:LICENSE)' " +
           "'indicators (MIT)=$(location @indicators//:LICENSE)' " +
-          "'libarchive=$(location //third_party/system:licenses/libarchive-COPYING)' " +
-          "'liblzma, XZ Utils (0BSD)=$(location //third_party/system:licenses/xz-COPYING.0BSD)' " +
+          "'libarchive=$(location @libarchive//:COPYING)' " +
+          "'libarchive, notices of its files=$(location //third_party:licenses/libarchive-notices.txt)' " +
+          "'liblzma, XZ Utils (0BSD)=$(location @xz//:COPYING.0BSD)' " +
           "'LibreSSL (OpenSSL, SSLeay and ISC)=$(location @libressl//:COPYING)' " +
           "'LibreSSL, notices of its files=$(location //third_party:licenses/libressl-notices.txt)' " +
           "'mldsa-native (Apache-2.0 OR ISC OR MIT)=$(location @mldsa_native//:LICENSE)' " +
           "'Neargye semver (MIT)=$(location @neargye_semver//:LICENSE)' " +
           "'tabulate (MIT)=$(location @tabulate//:LICENSE)' " +
           "'tl::expected (CC0-1.0)=$(location @tl-expected//:COPYING)' " +
-          "'yyjson (MIT)=$(location @yyjson//:LICENSE)'",
+          "'yyjson (MIT)=$(location @yyjson//:LICENSE)' " +
+          "'zlib (Zlib)=$(location @zlib//:LICENSE)'",
     tools = ["//Build:embed"],
 )

@@ -484,9 +484,9 @@ TEST_CASE("nothing is trusted unless a certificate says so", "[http][tls]")
     const TempDirectory directory;
     WriteText(directory / "empty.pem", "");
     WriteText(directory / "text.pem", "not a certificate");
-    const std::string absent = (directory / "absent.pem").string();
-    const std::string empty = (directory / "empty.pem").string();
-    const std::string text = (directory / "text.pem").string();
+    const std::string absent = Tazelish::PathText(directory / "absent.pem");
+    const std::string empty = Tazelish::PathText(directory / "empty.pem");
+    const std::string text = Tazelish::PathText(directory / "text.pem");
 
     CHECK(Tazelish::ReadSystemBundle({ absent, empty, text }).empty());
     CHECK(Tazelish::ReadSystemBundle({}).empty());
@@ -535,7 +535,7 @@ TEST_CASE("certificates from a system store become trust roots", "[http][tls]")
     const TempDirectory directory;
     WriteText(directory / "roots.pem", roots);
     auto options = site.Options();
-    options.extraCaFile = (directory / "roots.pem").string();
+    options.extraCaFile = Tazelish::PathText(directory / "roots.pem");
     REQUIRE_OK(Tazelish::HttpGet(site.server.Url("file"), options));
 }
 

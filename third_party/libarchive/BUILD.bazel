@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# What libarchive's build system would find by probing the system, written down per platform. Only the sources of
+# libarchive include it (third_party/libarchive.BUILD.bazel).
+cc_library(
+    name = "config",
+    hdrs = ["tazelish_libarchive_config.h"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)

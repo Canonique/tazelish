@@ -13,6 +13,10 @@ Tazel is installed for one user by default, or for every user with `tazelish mac
 User installations and records win over machine ones. Changing the machine scope needs administrative privileges;
 listing it does not.
 
+**Windows has no machine scope yet.** `tazelish machine` fails there with `E0104`, and nothing below `%ProgramData%` is
+read: ordinary users may create directories in it, so what lies there cannot be trusted before the installation sets
+its access list.
+
 ## Details
 
 A state root holds `downloads/` (packages named by their SHA-256), `tmp/`, `versions/`, `update-hash/` and

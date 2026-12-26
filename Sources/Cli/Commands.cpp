@@ -190,7 +190,7 @@ namespace Canonique::Tazelish
                         .Add("rid", rid)
                         .AddStrings("selectors", names)
                         .Add("status", status)
-                        .Add("path", installation.directory.string());
+                        .Add("path", PathText(installation.directory));
                     objects.push_back(writer.Finish());
                 }
                 JsonObjectWriter writer;
@@ -389,7 +389,7 @@ namespace Canonique::Tazelish
                     {
                         return Fail(directory.error());
                     }
-                    file = *directory / fs::path(kSelectionFileName);
+                    file = *directory / PathFromText(kSelectionFileName);
                 }
                 const std::string value = ToString(command.request);
                 const std::string content = value + "\n";
@@ -404,9 +404,9 @@ namespace Canonique::Tazelish
                     return written;
                 }
                 JsonObjectWriter writer;
-                writer.Add("selection", value).Add("file", file.string());
+                writer.Add("selection", value).Add("file", PathText(file));
                 reporter.Success(
-                    fmt::format("Selected {} in {}", value, file.string()),
+                    fmt::format("Selected {} in {}", value, PathText(file)),
                     Members(writer));
                 return {};
             }
@@ -458,7 +458,7 @@ namespace Canonique::Tazelish
                 }
                 const std::string value = ToString(selection->request);
                 const std::string file
-                    = selection->file.value_or(paths->ConfigFile()).string();
+                    = PathText(selection->file.value_or(paths->ConfigFile()));
                 JsonObjectWriter writer;
                 writer.Add("valid", true)
                     .Add("selection", value)
@@ -477,7 +477,10 @@ namespace Canonique::Tazelish
                 {
                     return Fail(user.error());
                 }
-                auto machine = GetScopePaths(Scope::kMachine, config);
+                // Without a machine scope there is the user's alone to read.
+                auto machine = GetScopePaths(
+                    config.machineScope ? Scope::kMachine : Scope::kUser,
+                    config);
                 if (!machine)
                 {
                     return Fail(machine.error());
@@ -567,8 +570,9 @@ namespace Canonique::Tazelish
                     text ? writer.Add(key, *text) : writer.AddNull(key);
                 };
                 field("file",
-                      selection->file ? std::optional(selection->file->string())
-                                      : std::nullopt,
+                      selection->file
+                          ? std::optional(PathText(*selection->file))
+                          : std::nullopt,
                       "-");
                 field("version",
                       version ? std::optional(ToString(*version))
@@ -581,7 +585,7 @@ namespace Canonique::Tazelish
                       "-");
                 field("executable",
                       installation
-                          ? std::optional(installation->executable.string())
+                          ? std::optional(PathText(installation->executable))
                           : std::nullopt,
                       "not installed");
                 lines += fmt::format("status: {}\n", status);
@@ -715,6 +719,22 @@ namespace Canonique::Tazelish
                 return self.run(command.action);
             }
         };
+
+        /// The console as Tazelish needs it, for as long as it runs.
+        struct ConsoleSession
+        {
+            ConsoleSession()
+            {
+                PrepareConsole();
+            }
+            ConsoleSession(const ConsoleSession &) = delete;
+            ConsoleSession &
+            operator=(const ConsoleSession &) = delete;
+            ~ConsoleSession()
+            {
+                RestoreConsole();
+            }
+        };
     } // namespace
 
     int
@@ -769,16 +789,27 @@ namespace Canonique::Tazelish
                 char **argv,
                 const SelfCommands &self)
     {
-        std::string name
-            = argc > 0 ? fs::path(argv[0]).filename().string() : std::string();
+        const ConsoleSession console;
+        auto all = ProgramArguments(argc, argv);
+        if (!all)
+        {
+            Reporter(OutputOptions{}, true).Error(all.error());
+            return static_cast<int>(ExitCode::kUsage);
+        }
+        std::vector<std::string> arguments = std::move(*all);
+        std::string name;
+        if (!arguments.empty())
+        {
+            name = PathText(PathFromText(arguments.front()).filename());
+            arguments.erase(arguments.begin());
+        }
+#if defined(_WIN32)
+        // File names do not differ by case there.
+        name = ToLowerAscii(name);
+#endif
         if (EndsWith(ToLowerAscii(name), ".exe"))
         {
             name.resize(name.size() - 4);
-        }
-        std::vector<std::string> arguments;
-        for (int i = 1; i < argc; ++i)
-        {
-            arguments.emplace_back(argv[i]);
         }
         if (name == "tazel")
         {

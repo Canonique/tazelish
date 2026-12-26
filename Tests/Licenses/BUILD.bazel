@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
+
+# The embedded notices are those of the pinned sources (third_party/BUILD.bazel says how to renew them).
+[diff_test(
+    name = library + "NoticesTest",
+    size = "small",
+    failure_message = "the notices are not those of the pinned sources; see third_party/BUILD.bazel",
+    file1 = "//third_party:licenses/%s-notices.txt" % library,
+    file2 = "//third_party:%s_notices" % library,
+) for library in [
+    "libarchive",
+    "libressl",
+]]

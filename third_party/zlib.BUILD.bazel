@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Canonique <contact@canonique.co>
+# SPDX-License-Identifier: MIT
+
+# zlib, for the deflated entries of ZIP packages: only inflating raw and zlib streams. Compressing is a library of its
+# own that only the tests link.
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE"])
+
+_COPTS = select({
+    "@platforms//os:windows": ["/w"],
+    "//conditions:default": [
+        "-w",
+        "-fvisibility=hidden",
+        "-fstack-protector-strong",
+    ],
+})
+
+# No gzip headers: nothing reads or writes gzip.
+_DEFINES = ["NO_GZIP"] + select({
+    "@platforms//os:windows": ["_CRT_SECURE_NO_WARNINGS"],
+    "//conditions:default": ["HAVE_UNISTD_H=1"],
+})
+
+_HEADERS = glob(["*.h"])
+
+cc_library(
+    name = "inflate",
+    srcs = [
+        "adler32.c",
+        "crc32.c",
+        "inffast.c",
+        "inflate.c",
+        "inftrees.c",
+        "zutil.c",
+    ] + _HEADERS,
+    hdrs = [
+        "zconf.h",
+        "zlib.h",
+    ],
+    copts = _COPTS,
+    includes = ["."],
+    local_defines = _DEFINES,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "deflate",
+    testonly = True,
+    srcs = [
+        "deflate.c",
+        "trees.c",
+    ] + _HEADERS,
+    copts = _COPTS,
+    local_defines = _DEFINES,
+    visibility = ["//visibility:public"],
+    deps = [":inflate"],
+)

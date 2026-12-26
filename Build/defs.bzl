@@ -34,21 +34,24 @@ _WARNINGS_GCC_CLANG = [
     "-Wcomma",
 ]
 
+# clang-cl takes the same flags, each as /clang:<flag> (Common/TOOLING.md).
+_WARNINGS_CLANG_CL = ["/clang:" + flag for flag in _WARNINGS_GCC_CLANG]
+
 # The code of Tazelish handles errors as values and is compiled without exceptions.
 TAZELISH_COPTS = select({
-    "@platforms//os:windows": ["/W4", "/WX", "/EHs-c-", "/D_HAS_EXCEPTIONS=0"],
+    "@platforms//os:windows": _WARNINGS_CLANG_CL + ["/EHs-c-", "/D_HAS_EXCEPTIONS=0"],
     "//conditions:default": _WARNINGS_GCC_CLANG + ["-fno-exceptions"],
 })
 
 # For the one translation unit that includes tabulate, which throws.
 TAZELISH_EXCEPTIONS_COPTS = select({
-    "@platforms//os:windows": ["/W4", "/WX", "/EHsc"],
+    "@platforms//os:windows": _WARNINGS_CLANG_CL + ["/EHsc"],
     "//conditions:default": _WARNINGS_GCC_CLANG + ["-fexceptions"],
 })
 
 # Catch3 reports failed assertions by throwing, so tests keep exceptions.
 TAZELISH_TEST_COPTS = select({
-    "@platforms//os:windows": ["/W4", "/WX", "/EHsc"],
+    "@platforms//os:windows": _WARNINGS_CLANG_CL + ["/EHsc"],
     "//conditions:default": _WARNINGS_GCC_CLANG + ["-fexceptions"],
 })
 

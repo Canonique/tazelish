@@ -4,11 +4,28 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//Build:defs.bzl", "TAZELISH_COPTS")
 
+exports_files(
+    ["Tazelish.manifest"],
+    visibility = ["//Tests/E2E:__pkg__"],
+)
+
 # One multicall executable: `tazelish`, and `tazel` through a link to it (Architecture.md §6.1).
 cc_binary(
     name = "tazelish",
     srcs = ["Main.cpp"],
     copts = TAZELISH_COPTS,
+    # Long paths and UTF-8 (Tazelish.manifest).
+    additional_linker_inputs = select({
+        "@platforms//os:windows": ["Tazelish.manifest"],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:windows": [
+            "/MANIFEST:EMBED",
+            "/MANIFESTINPUT:$(execpath Tazelish.manifest)",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
         "//Sources/Cli",
         "//Sources/Config",

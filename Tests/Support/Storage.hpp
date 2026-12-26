@@ -27,10 +27,13 @@ namespace Canonique::Tazelish::Testing
 
     inline constexpr std::string_view kTestRid = "linux-x64";
 
+    /// A ZIP file for a Windows platform, TAR.XZ for the others.
     std::string
-    PackageName(const std::string &version);
+    PackageName(const std::string &version, std::string_view rid = kTestRid);
     std::string
-    ManifestJson(const std::string &version, const std::string &package);
+    ManifestJson(const std::string &version,
+                 const std::string &package,
+                 std::string_view rid = kTestRid);
     /// The index of the releases; the manifests' digests are taken from
     /// `manifests`.
     std::string
@@ -44,6 +47,8 @@ namespace Canonique::Tazelish::Testing
     {
     public:
         std::map<std::string, std::string> files;
+        /// The platform of the packages; set before the first Add.
+        std::string rid{ kTestRid };
 
         void
         Add(Release release);

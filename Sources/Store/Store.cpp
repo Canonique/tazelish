@@ -18,7 +18,7 @@ namespace Canonique::Tazelish
         fs::path
         ExecutableIn(const fs::path &directory)
         {
-            return directory / "bin" / fs::path(TazelExecutableName());
+            return directory / "bin" / PathFromText(TazelExecutableName());
         }
 
         Status
@@ -43,7 +43,7 @@ namespace Canonique::Tazelish
                  !error && it != end;
                  it.increment(error))
             {
-                if (StartsWith(it->path().filename().string(), "tazel-"))
+                if (StartsWith(PathText(it->path().filename()), "tazel-"))
                 {
                     std::error_code ignored;
                     fs::remove_all(it->path(), ignored);
@@ -87,7 +87,7 @@ namespace Canonique::Tazelish
              !error && it != end;
              it.increment(error))
         {
-            const std::string name = it->path().filename().string();
+            const std::string name = PathText(it->path().filename());
             if (!StartsWith(name, prefix) || !EndsWith(name, suffix)
                 || name.size() <= prefix.size() + suffix.size())
             {
@@ -133,14 +133,14 @@ namespace Canonique::Tazelish
                 "or not executable; repair "
                 "it with `tazelish {}remove {}` and `tazelish {}install {}`",
                 version,
-                installation.directory.string(),
-                installation.executable.string(),
+                PathText(installation.directory),
+                PathText(installation.executable),
                 scope,
                 version,
                 scope,
                 version),
             { { "version", version },
-              { "path", installation.directory.string() } }
+              { "path", PathText(installation.directory) } }
         };
     }
 
@@ -302,7 +302,7 @@ namespace Canonique::Tazelish
         {
             return Fail(Diag::kPublishFailed,
                         fmt::format("{} disappeared after it was published",
-                                    destination.string()));
+                                    PathText(destination)));
         }
         return InstallOutcome{ std::move(*installation), false };
     }
@@ -630,7 +630,7 @@ namespace Canonique::Tazelish
         // version behind.
         const fs::path discarded
             = paths_.Temporary()
-              / (installation->directory.filename().string() + "-removed-"
+              / (PathText(installation->directory.filename()) + "-removed-"
                  + UniqueSuffix());
         if (auto renamed = RenameAtomic(installation->directory, discarded);
             !renamed)

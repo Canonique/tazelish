@@ -23,22 +23,36 @@ namespace Canonique::Tazelish::Testing
         }
     } // namespace
 
-    std::string
-    PackageName(const std::string &version)
+    namespace
     {
-        return fmt::format("tazel-{}-{}.tar.xz", version, kTestRid);
+        bool
+        IsWindows(std::string_view rid)
+        {
+            return rid.substr(0, 4) == "win-";
+        }
+    } // namespace
+
+    std::string
+    PackageName(const std::string &version, std::string_view rid)
+    {
+        return fmt::format("tazel-{}-{}.{}",
+                           version,
+                           rid,
+                           IsWindows(rid) ? "zip" : "tar.xz");
     }
 
     std::string
-    ManifestJson(const std::string &version, const std::string &package)
+    ManifestJson(const std::string &version,
+                 const std::string &package,
+                 std::string_view rid)
     {
         return fmt::format(
             R"({{"$schema":"{}","schema_version":1,"version":"{}","released_at":"2026-01-01T00:00:00Z",)"
             R"("artifacts":[{{"name":"{}","type":"archive","platform":"{}","size":{},"sha256":"{}"}}]}})",
             kTazelManifestSchema,
             version,
-            PackageName(version),
-            kTestRid,
+            PackageName(version, rid),
+            rid,
             package.size(),
             Digest(package));
     }
@@ -115,8 +129,9 @@ namespace Canonique::Tazelish::Testing
         if (release.package.empty())
         {
             release.package = TazelPackage(
-                fmt::format("tazel-{}-{}", release.version, kTestRid),
-                release.version);
+                fmt::format("tazel-{}-{}", release.version, rid),
+                release.version,
+                IsWindows(rid) ? PackageFormat::kZip : PackageFormat::kTarXz);
         }
         releases_.push_back(std::move(release));
     }
@@ -141,9 +156,9 @@ namespace Canonique::Tazelish::Testing
             const std::string root
                 = fmt::format("tazel/versions/{}/", release.version);
             manifests[release.version]
-                = ManifestJson(release.version, release.package);
+                = ManifestJson(release.version, release.package, rid);
             Sign(root + "manifest.json", manifests[release.version], keySet);
-            files[root + PackageName(release.version)] = release.package;
+            files[root + PackageName(release.version, rid)] = release.package;
         }
         Sign("tazel/index.json",
              IndexJson(releases_, manifests, sequence, expiresAt),

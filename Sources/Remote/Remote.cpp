@@ -36,7 +36,7 @@ namespace Canonique::Tazelish
                             fmt::format("{} is damaged; it records the "
                                         "rollback protection state and "
                                         "is not reset automatically",
-                                        state.SequencesFile().string()));
+                                        PathText(state.SequencesFile())));
             }
             for (const auto &[product, value] : document->Root().Members())
             {
@@ -46,7 +46,7 @@ namespace Canonique::Tazelish
                 {
                     return Fail(Diag::kMalformedJson,
                                 fmt::format("{} is damaged",
-                                            state.SequencesFile().string()));
+                                            PathText(state.SequencesFile())));
                 }
                 map[std::string(product)]
                     = AcceptedIndex{ *sequence, std::string(*sha256) };

@@ -8,6 +8,7 @@ tazelish_test(
     srcs = ["CliTests.cpp"],
     deps = [
         "//Sources/Cli",
+        "//Sources/Config",
         "//Sources/Text",
         "//Tests/Support",
     ],

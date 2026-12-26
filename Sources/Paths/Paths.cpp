@@ -32,11 +32,18 @@ namespace Canonique::Tazelish
             {
                 return Fail(Diag::kFilesystemError, "APPDATA is not set");
             }
-            paths.binDirectory = fs::path(*appData) / "Progmasoft" / "Tazelish";
+            paths.binDirectory
+                = PathFromText(*appData) / "Progmasoft" / "Tazelish";
 #else
             paths.binDirectory = *home / ".local" / "bin";
 #endif
             return paths;
+        }
+        if (!config.machineScope)
+        {
+            return Fail(Diag::kMachineScopeUnsupported,
+                        "there is no machine scope on this operating system "
+                        "yet; leave out `machine` to use the user scope");
         }
 #if defined(_WIN32)
         const auto programData = GetEnvironment("ProgramData");
@@ -47,9 +54,10 @@ namespace Canonique::Tazelish
             return Fail(Diag::kFilesystemError,
                         "ProgramData or ProgramFiles is not set");
         }
-        paths.stateRoot = fs::path(*programData) / "Progmasoft" / "Tazelish";
+        paths.stateRoot
+            = PathFromText(*programData) / "Progmasoft" / "Tazelish";
         paths.binDirectory
-            = fs::path(*programFiles) / "Progmasoft" / "Tazelish";
+            = PathFromText(*programFiles) / "Progmasoft" / "Tazelish";
 #else
         paths.stateRoot = "/opt/Progmasoft/tazelish";
         paths.binDirectory = "/usr/local/bin";

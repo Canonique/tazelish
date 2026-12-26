@@ -6,7 +6,6 @@
 // machine running the tests is read or changed.
 
 #include <csignal>
-#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -14,6 +13,7 @@
 
 #include "Canonique/Crypto/Crypto.hpp"
 #include "Canonique/Json/Json.hpp"
+#include "Canonique/Platform/Platform.hpp"
 #include "Canonique/Text/Text.hpp"
 #include "Tests/Support/Archives.hpp"
 #include "Tests/Support/Expect.hpp"
@@ -44,6 +44,15 @@ namespace
 {
     const std::string kIndex = "tazel/index.json";
 
+#if defined(_WIN32)
+    const std::string kExe = ".exe";
+#else
+    const std::string kExe;
+#endif
+    /// The installed program, below the version's directory.
+    const std::string kTazel = "bin/tazel" + kExe;
+    const std::string kTazelVersion = "bin/tazel.version";
+
     std::string
     PackagePath(const std::string &version)
     {
@@ -59,9 +68,9 @@ namespace
     fs::path
     Binary(const char *variable)
     {
-        const char *path = std::getenv(variable);
-        REQUIRE(path != nullptr);
-        return fs::absolute(path);
+        const auto path = Tazelish::GetEnvironment(variable);
+        REQUIRE(path.has_value());
+        return fs::absolute(Tazelish::PathFromText(*path));
     }
 
     /// A published origin with a home directory and both entry points.
@@ -102,17 +111,38 @@ namespace
             storage.Publish(1);
 
             fs::create_directories(root / "bin");
-            fs::create_symlink(Binary(binary), root / "bin/tazelish");
-            fs::create_symlink(Binary(binary), root / "bin/tazel");
+            for (const std::string name : { "tazelish", "tazel" })
+            {
+#if defined(_WIN32)
+                // A symbolic link needs a privilege there.
+                fs::copy_file(Binary(binary), root / "bin" / (name + kExe));
+#else
+                fs::create_symlink(Binary(binary), root / "bin" / name);
+#endif
+            }
             project = root / "project";
             fs::create_directories(project);
             fs::create_directories(root / "home");
             environment = {
-                { "HOME", (root / "home").string() },
-                { "PATH", "/usr/bin:/bin" },
                 { "TAZELISH_TEST_STORAGE_URL", server.BaseUrl() },
                 { "TAZELISH_TEST_CA_FILE", server.CaFile() },
+                { "TAZELISH_TEST_MACHINE_ROOT",
+                  Tazelish::PathText(root / "machine") },
             };
+#if defined(_WIN32)
+            const auto system = Tazelish::GetEnvironment("SystemRoot");
+            REQUIRE(system.has_value());
+            // Winsock needs it.
+            environment["SystemRoot"] = *system;
+            environment["USERPROFILE"] = Tazelish::PathText(root / "home");
+            environment["APPDATA"] = Tazelish::PathText(root / "home/AppData");
+            // Where the machine scope would be; TestingMain names another.
+            environment["ProgramData"] = Tazelish::PathText(root / "no-data");
+            environment["ProgramFiles"] = Tazelish::PathText(root / "no-files");
+#else
+            environment["HOME"] = Tazelish::PathText(root / "home");
+            environment["PATH"] = "/usr/bin:/bin";
+#endif
         }
 
         ProcessResult
@@ -133,7 +163,7 @@ namespace
             {
                 variables[key] = value;
             }
-            return std::make_unique<Process>(root / "bin" / name,
+            return std::make_unique<Process>(root / "bin" / (name + kExe),
                                              arguments,
                                              variables,
                                              project);
@@ -188,8 +218,9 @@ namespace
                 for (const auto &entry :
                      fs::directory_iterator(State() / directory))
                 {
-                    const std::string name = entry.path().filename().string();
-                    INFO(entry.path().string());
+                    const std::string name
+                        = Tazelish::PathText(entry.path().filename());
+                    INFO(Tazelish::PathText(entry.path()));
                     CHECK(Tazelish::EndsWith(name, ".lock"));
                 }
             }
@@ -238,9 +269,12 @@ TEST_CASE("install, list, show and remove a version", "[e2e]")
     auto installed = world.Tazelish({ "install", "1.0.0" });
     REQUIRE_EXIT(installed, 0);
     CHECK(Contains(installed.out, "Installed Tazel 1.0.0"));
-    CHECK(Contains(ReadText(world.Installed("1.0.0") / "bin/tazel"),
-                   "tazel 1.0.0"));
+    CHECK(ReadText(world.Installed("1.0.0") / kTazelVersion) == "1.0.0");
+    CHECK(fs::exists(world.Installed("1.0.0") / kTazel));
+#if !defined(_WIN32)
+    // Windows: PlatformTests checks the access list of private directories.
     CHECK(fs::status(world.State()).permissions() == fs::perms::owner_all);
+#endif
     auto digest
         = Tazelish::Sha256Hex(world.storage.files[PackagePath("1.0.0")]);
     REQUIRE_OK(digest);
@@ -271,6 +305,28 @@ TEST_CASE("install, list, show and remove a version", "[e2e]")
     auto missing = world.Tazelish({ "remove", "1.0.0" });
     REQUIRE_EXIT(missing, 1);
     CHECK(Contains(missing.err, "E1010"));
+}
+
+TEST_CASE("the package of a Windows host is a ZIP file", "[e2e]")
+{
+    World world;
+    Storage windows;
+    windows.rid = "win-x64";
+    Release release;
+    release.version = "1.0.0";
+    release.channel = "lts";
+    windows.Add(release);
+    windows.Publish(1);
+    world.storage.files = windows.files;
+
+    const std::map<std::string, std::string> host
+        = { { "TAZELISH_TEST_HOST", "win-x64" } };
+    REQUIRE_EXIT(world.Tazelish({ "install", "lts" }, host), 0);
+    const fs::path installed = world.State() / "versions/tazel-1.0.0-win-x64";
+    CHECK(ReadText(installed / kTazelVersion) == "1.0.0");
+    auto run = world.Tazel({ "+1.0.0", "build" }, host);
+    REQUIRE_EXIT(run, 0);
+    CHECK(run.out == "tazel 1.0.0\nargument: build\n");
 }
 
 TEST_CASE("read-only commands work without a server and create nothing",
@@ -491,6 +547,10 @@ TEST_CASE("an older index is rejected after a newer one was accepted", "[e2e]")
 
 TEST_CASE("an interrupted download leaves nothing behind", "[e2e]")
 {
+#if defined(_WIN32)
+    SKIP("Ctrl+C reaches only processes that share a console, which a test "
+         "runner need not have");
+#else
     for (const auto &[name, signalNumber] :
          std::vector<std::pair<std::string, int>>{ { "tazelish", SIGINT },
                                                    { "tazel", SIGINT },
@@ -519,6 +579,7 @@ TEST_CASE("an interrupted download leaves nothing behind", "[e2e]")
         }
         REQUIRE_EXIT(world.Tazel({ "+lts" }), 0);
     }
+#endif
 }
 
 TEST_CASE("a connection cut in the middle of a package installs nothing",
@@ -537,8 +598,12 @@ TEST_CASE("a broken installation is reported, never overwritten", "[e2e]")
 {
     World world;
     REQUIRE_EXIT(world.Tazelish({ "install", "1.0.0" }), 0);
-    const fs::path tazel = world.Installed("1.0.0") / "bin/tazel";
+    const fs::path tazel = world.Installed("1.0.0") / kTazel;
+#if defined(_WIN32)
+    fs::remove(tazel);
+#else
     fs::permissions(tazel, fs::perms(0644));
+#endif
 
     const std::size_t requests = world.server.Requests().size();
     auto proxy = world.Tazel({ "+1.0.0" });
@@ -546,7 +611,11 @@ TEST_CASE("a broken installation is reported, never overwritten", "[e2e]")
     CHECK(Contains(proxy.err, "E5004"));
     CHECK(world.server.Requests().size() == requests);
     REQUIRE_EXIT(world.Tazelish({ "install", "1.0.0" }), 1);
+#if defined(_WIN32)
+    CHECK_FALSE(fs::exists(tazel));
+#else
     CHECK(fs::status(tazel).permissions() == fs::perms(0644));
+#endif
 
     // The documented repair.
     REQUIRE_EXIT(world.Tazelish({ "remove", "1.0.0" }), 0);
@@ -576,11 +645,10 @@ TEST_CASE("the machine scope serves every user and the user scope wins",
 {
     World world;
     const std::map<std::string, std::string> machine
-        = { { "TAZELISH_TEST_MACHINE_ROOT",
-              (world.root / "machine").string() } };
+        = { { "TAZELISH_TEST_MACHINE_FOR_ALL", "1" } };
     REQUIRE_EXIT(world.Tazelish({ "machine", "install", "lts" }, machine), 0);
-    CHECK(fs::exists(world.root
-                     / "machine/versions/tazel-1.0.0-linux-x64/bin/tazel"));
+    CHECK(fs::exists(world.root / "machine/versions/tazel-1.0.0-linux-x64"
+                     / kTazel));
     CHECK_FALSE(fs::exists(world.State() / "versions"));
 
     const std::size_t requests = world.server.Requests().size();
@@ -595,12 +663,42 @@ TEST_CASE("the machine scope serves every user and the user scope wins",
 
     // Without privileges the machine scope refuses; the check comes before any
     // request.
-    auto refused = world.Tazelish({ "machine", "install", "1.0.0" });
-    if (geteuid() != 0)
+    if (!Tazelish::IsAdministrator())
     {
+        auto refused = world.Tazelish({ "machine", "install", "1.0.0" });
         REQUIRE_EXIT(refused, 1);
         CHECK(Contains(refused.err, "E0103"));
     }
+}
+
+TEST_CASE("without a machine scope it is neither written nor read", "[e2e]")
+{
+    World world;
+    std::map<std::string, std::string> machine
+        = { { "TAZELISH_TEST_MACHINE_FOR_ALL", "1" } };
+    REQUIRE_EXIT(world.Tazelish({ "machine", "install", "1.0.0" }, machine), 0);
+    machine["TAZELISH_TEST_NO_MACHINE_SCOPE"] = "1";
+
+    for (const std::vector<std::string> &arguments :
+         std::vector<std::vector<std::string>>{
+             { "machine", "install", "1.1.0" },
+             { "machine", "update" },
+             { "machine", "remove", "1.0.0" },
+             { "machine", "list" } })
+    {
+        const auto refused = world.Tazelish(arguments, machine);
+        REQUIRE_EXIT(refused, 1);
+        CHECK(Contains(refused.err, "E0104"));
+    }
+    CHECK(fs::exists(world.root / "machine/versions/tazel-1.0.0-linux-x64"));
+
+    // What lies there is not run: the proxy installs for the user instead.
+    WriteText(world.project / "tazelish.txt", "1.0.0\n");
+    auto shown = world.Tazelish({ "show" }, machine);
+    REQUIRE_EXIT(shown, 0);
+    CHECK(Contains(shown.out, "status: not-installed"));
+    REQUIRE_EXIT(world.Tazel({}, machine), 0);
+    CHECK(fs::exists(world.Installed("1.0.0")));
 }
 
 TEST_CASE("an end-of-life version installs on request, with a warning on "
@@ -685,22 +783,31 @@ TEST_CASE("self-management is absent from a build without it and unavailable "
 
 TEST_CASE("completion scripts are accepted by their shells", "[e2e]")
 {
+#if defined(_WIN32)
+    SKIP("the scripts are for Unix shells");
+#endif
     World world;
+    // macOS has its shells in /bin.
+    const auto find = [](const std::string &shell) {
+        const fs::path path = "/usr/bin/" + shell;
+        return fs::exists(path) ? path : fs::path("/bin/" + shell);
+    };
     for (const std::string shell : { "bash", "zsh", "fish" })
     {
         const auto script = world.Tazelish({ "shell-completion", shell });
         REQUIRE_EXIT(script, 0);
-        const fs::path interpreter = "/usr/bin/" + shell;
+        const fs::path interpreter = find(shell);
         if (!fs::exists(interpreter))
         {
             WARN(shell << " is not installed; its script was not checked");
             continue;
         }
         WriteText(world.root / ("completion." + shell), script.out);
-        Process check(interpreter,
-                      { "-n", (world.root / ("completion." + shell)).string() },
-                      world.environment,
-                      world.project);
+        Process check(
+            interpreter,
+            { "-n", Tazelish::PathText(world.root / ("completion." + shell)) },
+            world.environment,
+            world.project);
         const auto result = check.Wait();
         REQUIRE_EXIT(result, 0);
     }
@@ -709,13 +816,13 @@ TEST_CASE("completion scripts are accepted by their shells", "[e2e]")
     const auto bash = world.Tazelish({ "shell-completion", "bash" });
     WriteText(world.root / "completion.bash", bash.out);
     WriteText(world.root / "probe.bash",
-              "source " + (world.root / "completion.bash").string()
+              "source " + Tazelish::PathText(world.root / "completion.bash")
                   + "\nCOMP_WORDS=(tazelish rem); COMP_CWORD=1; _tazelish; "
                     "echo \"${COMPREPLY[*]}\"\n"
                     "COMP_WORDS=(tazel +l); COMP_CWORD=1; _tazel_proxy; echo "
                     "\"${COMPREPLY[*]}\"\n");
-    Process probe("/usr/bin/bash",
-                  { (world.root / "probe.bash").string() },
+    Process probe(find("bash"),
+                  { Tazelish::PathText(world.root / "probe.bash") },
                   world.environment,
                   world.project);
     const auto offered = probe.Wait();

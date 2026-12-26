@@ -9,6 +9,7 @@
 #include "Canonique/Cli/CommandLine.hpp"
 #include "Canonique/Cli/Documents.hpp"
 #include "Canonique/Cli/Help.hpp"
+#include "Canonique/Config/Config.hpp"
 #include "Canonique/Text/Text.hpp"
 #include "Tests/Support/Expect.hpp"
 
@@ -320,4 +321,13 @@ TEST_CASE("every diagnostic code is unique and explained", "[cli]")
     {
         CHECK(Tazelish::FindDiagnostic(bad) == nullptr);
     }
+}
+
+TEST_CASE("the distributed program has no machine scope on Windows", "[cli]")
+{
+#if defined(_WIN32)
+    CHECK_FALSE(Tazelish::ProductionConfig().machineScope);
+#else
+    CHECK(Tazelish::ProductionConfig().machineScope);
+#endif
 }
