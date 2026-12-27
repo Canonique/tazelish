@@ -3,6 +3,14 @@
 
 # Contributing to Tazelish
 
+The [shared guide](https://github.com/Canonique/.github/blob/main/CONTRIBUTING.md) of all Canonique repositories applies here too.
+This page adds what is particular to Tazelish.
+
+## License
+
+By contributing, you confirm that you have the right to submit your contribution, and you agree that it is licensed under
+the repository's license, [MIT](LICENSE.txt).
+
 ## C++ style
 
 The C++ code follows the
